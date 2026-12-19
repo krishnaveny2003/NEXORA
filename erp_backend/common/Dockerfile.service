@@ -1,0 +1,27 @@
+# Shared multi-service Dockerfile.
+# Build from erp_backend/ with: --build-arg SERVICE_DIR=finance_service --build-arg PORT=8006
+FROM python:3.12-slim
+
+ARG SERVICE_DIR
+ARG PORT=8000
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    SERVICE_PORT=${PORT}
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY ${SERVICE_DIR}/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
+COPY common /app/common
+COPY ${SERVICE_DIR}/ /app/
+
+EXPOSE ${PORT}
+
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT}"]

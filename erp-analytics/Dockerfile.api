@@ -1,0 +1,13 @@
+# Lightweight FastAPI serving layer (KPI queries only — no Spark).
+FROM python:3.12-slim-bookworm
+
+WORKDIR /app
+ENV PYTHONPATH=/app \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+COPY requirements-api.txt .
+RUN pip install --no-cache-dir -r requirements-api.txt \
+    && find /usr/local -type d -name '__pycache__' -prune -exec rm -rf {} +
+
+COPY api ./api

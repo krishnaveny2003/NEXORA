@@ -1,0 +1,91 @@
+# Documentation
+docs/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Testing & coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+.hypothesis/
+
+# Type checkers & linters
+.mypy_cache/
+.ruff_cache/
+.dmypy.json
+dmypy.json
+
+# Environment & secrets (keep .env.dev / .env.prod as templates)
+.env
+.env.local
+.env.*.local
+*.pem
+secrets/
+
+# IDE & OS
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Docker & local data
+docker-compose.override.yml
+*.log
+
+# Databases (local dumps / volumes)
+*.sql
+*.sqlite3
+pgdata/
+postgres_data/
+
+# Jupyter & notebooks checkpoints
+.ipynb_checkpoints/
+
+# Spark / Kafka local (if used later)
+metastore_db/
+derby.log
+spark-warehouse/
+
+# Claude Code configuration
+.claude/
+CLAUDE.md
+context/
+memory/
+
+# Frontend scaffold (not yet ready to push)
+shadcn-admin/

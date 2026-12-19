@@ -1,0 +1,10 @@
+# Service-local overrides (repo root .gitignore applies too)
+.venv/
+venv/
+__pycache__/
+.venv/
+.venv-test/
+.pytest_cache/
+*.py[cod]
+.env
+.env.local
