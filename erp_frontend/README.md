@@ -70,6 +70,14 @@ erp_frontend/
 - Admin (`role=admin`) sees all modules
 - Row detail pages: `/:module/:entity/:id`
 
+## Dashboard shell
+
+- The responsive Deep Navy sidebar preserves permission-filtered routes, includes a collapsible desktop layout, and keeps profile/logout actions connected to the existing auth flow.
+- The navbar search forwards queries to existing module filters on the Sales, Purchasing, Inventory, and Production list pages. It does not provide global search results; other pages explain that module-list search is unavailable.
+- The notification bell uses the existing pending Inventory validation inbox for accounts with Inventory access. No unread count or mark-as-read action is available from the API.
+- The profile menu links to Profile and Logout. A Settings route is not currently implemented.
+- Dashboard buttons and headings use the NEXORA palette; the app typography remains IBM Plex Sans (with IBM Plex Sans Arabic for RTL).
+
 ## Environment (optional)
 
 | Variable | Default |

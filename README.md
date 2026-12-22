@@ -41,5 +41,5 @@ Analytics reads the source MongoDB collections directly; there is no Spark/JDBC 
 ## Repository
 
 - `erp_backend/`: authentication, purchasing, inventory, production, and sales services.
-- `erp_frontend/`: React/Vite user interface.
+- `erp_frontend/`: React/Vite NEXORA interface with a role-aware dashboard, permission-filtered navigation, module-scoped search, and Inventory-authorized notifications. See [`erp_frontend/README.md`](erp_frontend/README.md) for dashboard behavior.
 - `erp-analytics/`: MongoDB-backed analytics API.
