@@ -70,16 +70,9 @@ docker-compose.override.yml
 # Databases (local dumps / volumes)
 *.sql
 *.sqlite3
-pgdata/
-postgres_data/
 
 # Jupyter & notebooks checkpoints
 .ipynb_checkpoints/
-
-# Spark / Kafka local (if used later)
-metastore_db/
-derby.log
-spark-warehouse/
 
 # Claude Code configuration
 .claude/

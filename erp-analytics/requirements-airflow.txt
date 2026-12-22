@@ -1,2 +1,0 @@
-# See requirements-airflow-etl.txt (installed on apache/airflow base image).
--r requirements-airflow-etl.txt

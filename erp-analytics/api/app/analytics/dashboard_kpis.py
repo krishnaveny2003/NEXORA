@@ -1,6 +1,3 @@
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-
 from api.app.analytics import (
     auth_kpis,
     inventory_kpis,
@@ -8,29 +5,25 @@ from api.app.analytics import (
     purchase_kpis,
     sales_kpis,
 )
-from api.app.db.queries import analytics_data_available, latest_pipeline_run_id
+from api.app.db.queries import latest_pipeline_run_id
+from api.app.db.session import MongoAnalyticsSession
 
 
-def dashboard_overview(db: Session) -> dict:
-    run_id = latest_pipeline_run_id(db)
-    by_domain = []
-    if analytics_data_available(db):
-        rows = db.execute(
-            text(
-                """
-                SELECT 'auth' AS source_domain, COUNT(*) AS fact_count FROM mart.auth_users
-                UNION ALL SELECT 'purchase', COUNT(*) FROM mart.purchasing_enriched
-                UNION ALL SELECT 'inventory', COUNT(*) FROM mart.inventory_enriched
-                UNION ALL SELECT 'production', COUNT(*) FROM mart.production_final_enriched
-                UNION ALL SELECT 'sales', COUNT(*) FROM mart.sales_enriched
-                """
-            )
-        ).mappings().all()
-        by_domain = [dict(r) for r in rows]
-
+def dashboard_overview(db: MongoAnalyticsSession) -> dict:
+    domains = {
+        "auth": ("auth", "users"),
+        "purchase": ("purchase", "purchasing"),
+        "inventory": ("inventory", "inventory"),
+        "production": ("production", "final_products"),
+        "sales": ("sales", "sales"),
+    }
+    counts = [
+        {"source_domain": name, "fact_count": db.collection(domain, collection).count_documents({})}
+        for name, (domain, collection) in domains.items()
+    ]
     return {
-        "pipeline_run_id": run_id,
-        "facts_by_domain": by_domain,
+        "pipeline_run_id": latest_pipeline_run_id(db),
+        "facts_by_domain": counts,
         "sales": sales_kpis.sales_summary(db),
         "purchase": purchase_kpis.purchase_summary(db),
         "inventory": inventory_kpis.inventory_summary(db),

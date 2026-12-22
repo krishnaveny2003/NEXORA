@@ -11,10 +11,8 @@ class Settings(BaseSettings):
 
     app_name: str = Field(default="Production Service", validation_alias="APP_NAME")
     app_env: str = Field(default="dev", validation_alias="APP_ENV")
-    database_url: str = Field(
-        default="postgresql://postgres:postgres@localhost:5435/production_db",
-        validation_alias="DATABASE_URL",
-    )
+    mongodb_uri: str = Field(default="mongodb+srv://<database-user>:<database-password>@<cluster-host>/?retryWrites=true&w=majority", validation_alias="MONGODB_URI")
+    mongodb_database: str = Field(default="production_service", validation_alias="MONGODB_DATABASE")
     host: str = Field(default="0.0.0.0", validation_alias="HOST")
     port: int = Field(default=8003, validation_alias="PORT")
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")

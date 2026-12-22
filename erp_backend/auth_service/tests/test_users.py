@@ -107,6 +107,34 @@ def test_admin_create_user_weak_password(client, admin_headers, seed_admin):
     assert response.status_code == 422
 
 
+def test_admin_create_rejects_second_admin(client, admin_headers, seed_admin):
+    payload = {
+        "first_name": "Second",
+        "last_name": "Admin",
+        "email": "second-admin@test.com",
+        "username": "second_admin",
+        "password": "SecurePass1",
+        "department": "admin",
+        "role": "admin",
+    }
+
+    response = client.post("/api/v1/users/admin/create", headers=admin_headers, json=payload)
+
+    assert response.status_code == 409
+
+
+def test_admin_cannot_assign_admin_role_to_second_user(
+    client, admin_headers, seed_admin, seed_user
+):
+    response = client.patch(
+        f"/api/v1/users/{seed_user.user_id}/role",
+        headers=admin_headers,
+        json={"role": "admin"},
+    )
+
+    assert response.status_code == 409
+
+
 def test_admin_create_user_employee_forbidden(client, employee_headers, seed_user):
     payload = {
         "first_name": "Alice",

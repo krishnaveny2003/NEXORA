@@ -10,7 +10,10 @@ import { FormField } from "@/shared/components/Form/FormField";
 import { SelectField } from "@/shared/components/Form/SelectField";
 import { Alert, AlertDescription } from "@/shared/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/components/ui/card";
-import { DEPARTMENTS, ROLES } from "@/shared/constants/departments";
+import {
+  REGISTRATION_DEPARTMENTS,
+  REGISTRATION_ROLES,
+} from "@/shared/constants/departments";
 
 /** Sign-up form */
 export function RegisterPage() {
@@ -34,9 +37,11 @@ export function RegisterPage() {
 
   async function handleSubmit(e) {
     e.preventDefault();
-    const result = await dispatch(register(form));
+    const { role, ...details } = form;
+    const payload = form.department === "admin" ? details : { ...details, role };
+    const result = await dispatch(register(payload));
     if (register.fulfilled.match(result)) {
-      navigate("/", { replace: true });
+      navigate("/dashboard", { replace: true });
     }
   }
 
@@ -45,8 +50,10 @@ export function RegisterPage() {
   return (
     <AuthLayout>
       <Card className="w-full max-w-lg">
-        <CardHeader>
-          <CardTitle>{t("auth.createAccount")}</CardTitle>
+        <CardHeader className="items-center text-center">
+          <CardTitle className="text-2xl font-bold tracking-tight text-primary sm:text-3xl">
+            {t("auth.createAccount")}
+          </CardTitle>
           <CardDescription>{t("auth.createHint")}</CardDescription>
         </CardHeader>
         <CardContent>
@@ -66,14 +73,16 @@ export function RegisterPage() {
               label={t("auth.department")}
               value={form.department}
               onValueChange={(v) => setForm((prev) => ({ ...prev, department: v }))}
-              options={DEPARTMENTS.map((d) => ({ value: d.value, label: d.label }))}
+              options={REGISTRATION_DEPARTMENTS}
             />
-            <SelectField
-              label={t("auth.role")}
-              value={form.role}
-              onValueChange={(v) => setForm((prev) => ({ ...prev, role: v }))}
-              options={ROLES.map((r) => ({ value: r.value, label: r.label }))}
-            />
+            {form.department !== "admin" && (
+              <SelectField
+                label={t("auth.role")}
+                value={form.role}
+                onValueChange={(v) => setForm((prev) => ({ ...prev, role: v }))}
+                options={REGISTRATION_ROLES}
+              />
+            )}
             {error && (
               <Alert variant="destructive" className="sm:col-span-2">
                 <AlertDescription>{String(error)}</AlertDescription>

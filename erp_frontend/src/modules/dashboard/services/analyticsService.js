@@ -1,20 +1,17 @@
 import { analyticsApi } from "@/shared/services/axios";
 
-export async function fetchEtlLastRun() {
-  const { data } = await analyticsApi.get("/admin/etl/last-run");
-  return data;
-}
-
-export async function triggerEtlRun({ sync = true, domains = null } = {}) {
-  const body = domains ? { domains } : {};
-  const { data } = await analyticsApi.post("/admin/etl/run", body, {
-    params: { sync },
-  });
+export async function fetchDataFreshness() {
+  const { data } = await analyticsApi.get("/admin/data-freshness");
   return data;
 }
 
 export async function fetchDashboardOverview() {
   const { data } = await analyticsApi.get("/dashboard/overview");
+  return data;
+}
+
+export async function fetchAuthSummary() {
+  const { data } = await analyticsApi.get("/auth/summary");
   return data;
 }
 

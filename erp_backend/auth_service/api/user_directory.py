@@ -9,6 +9,7 @@ from core.security import hash_password, require_admin, verify_password
 from db.session import get_db
 from logger import get_logger
 from models import orm, schemas
+from models.orm import Department, Role
 
 router = APIRouter(prefix="/users", tags=["users"])
 logger = get_logger(__name__)
@@ -59,6 +60,14 @@ def admin_create_user(
     db: Session = Depends(get_db),
 ):
     """Create a user account directly (admin only, no self-registration flow)."""
+    if payload.role is Role.admin and db.query(orm.User).filter(
+        orm.User.role == Role.admin
+    ).first() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An Admin account already exists",
+        )
+
     duplicate = find_duplicate_user(db, str(payload.email), payload.username)
     if duplicate is not None:
         raise HTTPException(
@@ -105,6 +114,19 @@ def admin_update_user_role(
     user = db.query(orm.User).filter(orm.User.user_id == user_id).first()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if payload.role is Role.admin and db.query(orm.User).filter(
+        orm.User.role == Role.admin,
+        orm.User.user_id != user_id,
+    ).first() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An Admin account already exists",
+        )
+    if user.department is Department.admin and payload.role is not Role.admin:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Admin department requires the Admin role",
+        )
     user.role = payload.role
     db.commit()
     db.refresh(user)
@@ -127,6 +149,11 @@ def admin_update_user_department(
     user = db.query(orm.User).filter(orm.User.user_id == user_id).first()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if payload.department is Department.admin and user.role is not Role.admin:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Admin department requires the Admin role",
+        )
     user.department = payload.department
     db.commit()
     db.refresh(user)

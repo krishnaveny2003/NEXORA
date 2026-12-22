@@ -1,6 +1,8 @@
 {
   "nav": {
     "dashboard": "Dashboard",
+    "workspace": "Workspace",
+    "account": "Account",
     "purchasing": "Purchasing",
     "stock": "Stock",
     "production": "Production",
@@ -115,6 +117,9 @@
   "dashboard": {
     "hello": "Hello",
     "helloName": "Hello, {{name}}",
+    "searchPlaceholder": "Search anything...",
+    "searchUnavailable": "Search is available in Sales, Purchasing, Inventory, and Production lists.",
+    "inventoryNotificationsUnavailable": "Inventory notifications are available only to accounts with Inventory access.",
     "howBusiness": "how the business is doing",
     "atAGlance": "At a glance",
     "goToWork": "Go to work",

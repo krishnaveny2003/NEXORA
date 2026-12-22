@@ -15,8 +15,6 @@ from sqlalchemy.pool import StaticPool
 
 os.environ["JWT_SECRET"] = "test-jwt-secret"
 os.environ["JWT_ALGORITHM"] = "HS256"
-os.environ["DATABASE_URL"] = "sqlite:///:memory:"
-
 from api.router import api_router  # noqa: E402
 from config import get_settings  # noqa: E402
 from db.base import Base  # noqa: E402

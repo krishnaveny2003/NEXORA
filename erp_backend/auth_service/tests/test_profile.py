@@ -96,8 +96,7 @@ def test_change_password_new_too_short(client, seed_user, employee_headers):
 
 def test_change_own_role(client, seed_user, employee_headers):
     r = client.patch("/api/v1/users/me/role", json={"role": "admin"}, headers=employee_headers)
-    assert r.status_code == 200
-    assert r.json()["role"] == "admin"
+    assert r.status_code == 403
 
 
 def test_change_role_no_auth(client):
@@ -154,8 +153,7 @@ def test_change_name_empty_body_rejected(client, seed_user, employee_headers):
 
 def test_admin_update_user_role(client, seed_admin, seed_user, admin_headers):
     r = client.patch(f"/api/v1/users/{seed_user.user_id}/role", json={"role": "admin"}, headers=admin_headers)
-    assert r.status_code == 200
-    assert r.json()["role"] == "admin"
+    assert r.status_code == 409
 
 
 def test_admin_update_user_role_not_found(client, seed_admin, admin_headers):

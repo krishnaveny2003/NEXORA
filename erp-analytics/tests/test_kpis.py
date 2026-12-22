@@ -1,42 +1,57 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
+from uuid import uuid4
 
+import mongomock
+import pytest
 from fastapi.testclient import TestClient
+from jose import jwt
 
+from api.app.analytics import reporting_kpis, sales_kpis
+from api.app.config import get_settings
+from api.app.db.session import MongoAnalyticsSession
 from api.app.db.session import get_db
 from api.app.main import app
 
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def configure_auth(monkeypatch):
+    app.dependency_overrides.clear()
+    monkeypatch.setenv("AUTH_JWT_SECRET", "analytics-test-secret")
+    monkeypatch.setenv("AUTH_JWT_ALGORITHM", "HS256")
+    get_settings.cache_clear()
+    client.headers.update(_auth_headers("admin", "admin"))
+    yield
+    client.headers.pop("Authorization", None)
+    app.dependency_overrides.clear()
+    get_settings.cache_clear()
+
+
+def _auth_headers(department: str, role: str) -> dict[str, str]:
+    settings = get_settings()
+    token = jwt.encode(
+        {
+            "sub": str(uuid4()),
+            "department": department,
+            "role": role,
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+        },
+        settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
 def _mock_db(data_available: bool = False) -> MagicMock:
-    """
-    Build a mock DB session.
-    - data_available=False → analytics_data_available() returns False (no mart data)
-    - data_available=True  → first() returns a truthy sentinel for the availability check
-    """
+    """Build a Mongo analytics-session mock."""
     db = MagicMock()
-    # analytics_data_available uses .execute(...).first()
-    # latest_pipeline_run_id uses .execute(...).first() → row[0]
-    sentinel = MagicMock()
-    sentinel.__getitem__ = lambda self, key: None  # row[0] → None
-    db.execute.return_value.first.return_value = sentinel if data_available else None
-    db.execute.return_value.mappings.return_value.first.return_value = None
-    db.execute.return_value.mappings.return_value.one.return_value = {
-        "sale_count": 0,
-        "total_revenue": 0.0,
-        "total_quantity": 0.0,
-        "operation_count": 0,
-        "total_spend": 0.0,
-        "avg_unit_price": 0.0,
-        "cnt": 0,
-        "qty": 0.0,
-        "intermediary_count": 0,
-        "final_count": 0,
-        "waste_cost": 0.0,
-        "total_production_cost": 0.0,
-    }
-    db.execute.return_value.mappings.return_value.all.return_value = []
-    db.execute.return_value.scalar.return_value = 0
+    collection = MagicMock()
+    collection.find_one.return_value = {"_id": "exists"} if data_available else None
+    collection.count_documents.return_value = int(data_available)
+    db.collection.return_value = collection
+    db.documents.return_value = []
     return db
 
 
@@ -48,6 +63,173 @@ def test_health_endpoint():
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_analytics_endpoint_requires_authentication():
+    response = TestClient(app).get("/api/v1/sales/summary")
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("department", "role"),
+    [("inventory", "manager"), ("sales", "employee")],
+)
+def test_sales_analytics_rejects_non_sales_managers(department, role):
+    response = client.get(
+        "/api/v1/sales/summary",
+        headers=_auth_headers(department, role),
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("department", "path"),
+    [
+        ("sales", "/api/v1/sales/summary"),
+        ("purchasing", "/api/v1/purchase/summary"),
+        ("inventory", "/api/v1/inventory/summary"),
+        ("production", "/api/v1/production/summary"),
+    ],
+)
+def test_department_managers_can_read_their_analytics(department, path):
+    app.dependency_overrides[get_db] = lambda: _mock_db()
+
+    response = client.get(path, headers=_auth_headers(department, "manager"))
+
+    assert response.status_code == 200
+
+
+def test_department_manager_cannot_read_system_overview():
+    response = client.get(
+        "/api/v1/dashboard/overview",
+        headers=_auth_headers("sales", "manager"),
+    )
+
+    assert response.status_code == 403
+
+
+def test_sales_manager_cannot_read_purchase_reports():
+    response = client.get(
+        "/api/v1/reports/purchase/spend-trend",
+        headers=_auth_headers("sales", "manager"),
+    )
+
+    assert response.status_code == 403
+
+
+def test_admin_can_read_user_summary():
+    db = _mock_db()
+    db.documents.return_value = [
+        {"department": "sales", "role": "manager"},
+        {"department": "sales", "role": "employee"},
+        {"department": "hr", "role": "employee"},
+    ]
+    app.dependency_overrides[get_db] = lambda: db
+
+    response = client.get(
+        "/api/v1/auth/summary",
+        headers=_auth_headers("admin", "admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["user_count"] == 3
+    assert {row["role"]: row["user_count"] for row in response.json()["by_role"]} == {
+        "manager": 1,
+        "employee": 2,
+    }
+
+
+def test_sales_kpis_read_source_documents_from_mongodb():
+    settings = get_settings()
+    client = mongomock.MongoClient()
+    database = client[settings.sales_database]
+    database["sales"].insert_many([
+        {
+            "operation_id": "sale-1",
+            "product_id": "product-1",
+            "operation_date": "2026-01-03T00:00:00+00:00",
+            "quantity": 2,
+            "total_price": 12.5,
+            "status": "recorded",
+        },
+        {
+            "operation_id": "sale-2",
+            "product_id": "product-1",
+            "operation_date": "2026-01-04T00:00:00+00:00",
+            "quantity": 1,
+            "total_price": 8,
+            "status": "recorded",
+        },
+    ])
+    database["products"].insert_one({"product_id": "product-1", "product_name": "Tea"})
+    db = MongoAnalyticsSession(client=client)
+    try:
+        summary = sales_kpis.sales_summary(db)
+        trend = reporting_kpis.sales_revenue_trend(db, "day")
+        top = reporting_kpis.sales_top_products(db, 5)
+        assert summary["sale_count"] == 2
+        assert summary["total_revenue"] == 20.5
+        assert [point["value"] for point in trend["points"]] == [12.5, 8.0]
+        assert top["points"][0]["label"] == "Tea"
+        assert top["points"][0]["value"] == 20.5
+    finally:
+        client.close()
+
+
+def test_production_efficiency_aggregates_production_and_waste_documents():
+    settings = get_settings()
+    client = mongomock.MongoClient()
+    database = client[settings.production_database]
+    database["intermediary_products"].insert_one({
+        "production_date": "2026-01-03T00:00:00+00:00",
+        "inventory_quantity": 10,
+        "intermediary_product_quantity": 8,
+        "total_cost": 20,
+    })
+    database["final_products"].insert_one({
+        "production_date": "2026-01-04T00:00:00+00:00",
+        "inventory_quantity": 10,
+        "final_product_quantity": 5,
+        "total_cost": 30,
+    })
+    database["waste"].insert_one({"price": 2})
+    db = MongoAnalyticsSession(client=client)
+    try:
+        report = reporting_kpis.production_efficiency(db, "month")
+        assert report["kpis"]["production_cost"] == 50
+        assert report["kpis"]["waste_cost"] == 2
+        assert report["kpis"]["yield_pct"] == 65
+        assert report["points"][0]["output_qty"] == 13
+    finally:
+        client.close()
+
+
+def test_inventory_coverage_uses_recent_inventory_movements():
+    settings = get_settings()
+    client = mongomock.MongoClient()
+    database = client[settings.inventory_database]
+    inventory_id = "lot-1"
+    database["inventory"].insert_one({
+        "id": inventory_id,
+        "raw_material_id": "material-1",
+        "quantity": 200,
+        "status": "released",
+    })
+    database["inventory_history"].insert_one({
+        "inventory_id": inventory_id,
+        "exit_quantity": 100,
+        "occurred_at": datetime.now(timezone.utc) - timedelta(days=1),
+    })
+    db = MongoAnalyticsSession(client=client)
+    try:
+        report = reporting_kpis.inventory_coverage(db)
+        assert report["avg_days_cover"] == 60
+        assert report["median_days_cover"] == 60
+        assert report["materials_tracked"] == 1
+    finally:
+        client.close()
 
 
 def test_dashboard_overview_with_mock_db():
@@ -254,45 +436,6 @@ def test_cost_drift_threshold_out_of_range():
     try:
         response = client.get("/api/v1/reports/purchase/cost-drift?threshold_pct=0.0")
         assert response.status_code == 422
-    finally:
-        app.dependency_overrides.clear()
-
-
-# ---------------------------------------------------------------------------
-# ETL freshness endpoint
-# ---------------------------------------------------------------------------
-
-def test_etl_last_run_shape():
-    def override_db():
-        db = _mock_db()
-        db.execute.return_value.mappings.return_value.first.return_value = None
-        yield db
-
-    app.dependency_overrides[get_db] = override_db
-    try:
-        response = client.get("/api/v1/admin/etl/last-run")
-        assert response.status_code == 200
-        body = response.json()
-        assert "pipeline_run_id" in body
-        assert "minutes_since_last_run" in body
-        assert "status" in body
-    finally:
-        app.dependency_overrides.clear()
-
-
-def test_etl_last_run_empty_returns_nulls():
-    def override_db():
-        db = _mock_db()
-        db.execute.return_value.mappings.return_value.first.return_value = None
-        yield db
-
-    app.dependency_overrides[get_db] = override_db
-    try:
-        response = client.get("/api/v1/admin/etl/last-run")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["pipeline_run_id"] is None
-        assert body["minutes_since_last_run"] is None
     finally:
         app.dependency_overrides.clear()
 

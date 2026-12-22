@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -27,7 +28,8 @@ def internal_consume_final_product(
 ):
     """Decrement final product quantity and write history (sales fulfillment)."""
     row = get_final_product_or_404(db, final_product_id)
-    if payload.quantity > row.final_product_quantity:
+    quantity = Decimal(str(payload.quantity))
+    if quantity > row.final_product_quantity:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
@@ -37,10 +39,10 @@ def internal_consume_final_product(
         )
 
     previous = row.final_product_quantity
-    row.final_product_quantity = round(row.final_product_quantity - payload.quantity, 10)
+    row.final_product_quantity = round(row.final_product_quantity - quantity, 10)
     history = orm.FinalHistory(
         final_product_id=row.final_product_id,
-        exit_quantity=payload.quantity,
+        exit_quantity=quantity,
         previous_quantity=previous,
         current_quantity=row.final_product_quantity,
         occurred_at=datetime.now(timezone.utc),
@@ -73,10 +75,11 @@ def internal_restore_final_product(
     """Increment final product quantity; history exit_quantity is negative for restore."""
     row = get_final_product_or_404(db, final_product_id)
     previous = row.final_product_quantity
-    row.final_product_quantity = round(row.final_product_quantity + payload.quantity, 10)
+    quantity = Decimal(str(payload.quantity))
+    row.final_product_quantity = round(row.final_product_quantity + quantity, 10)
     history = orm.FinalHistory(
         final_product_id=row.final_product_id,
-        exit_quantity=-payload.quantity,
+        exit_quantity=-quantity,
         previous_quantity=previous,
         current_quantity=row.final_product_quantity,
         occurred_at=datetime.now(timezone.utc),

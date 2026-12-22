@@ -100,10 +100,16 @@ export function DashboardPage() {
     analyticsAccess.purchase ||
     analyticsAccess.inventory ||
     analyticsAccess.production;
+  let emptyDashboardMessage = t("common.emptyDefault");
+  if (user?.role === "employee") {
+    emptyDashboardMessage = "Personal tasks and activity are not available from the current APIs.";
+  } else if (user?.role === "manager") {
+    emptyDashboardMessage = "Department analytics are not available from the current APIs.";
+  }
 
   return (
-    <div className="space-y-8">
-      <header className="flex flex-col gap-4 border-b border-border/60 pb-5 sm:flex-row sm:items-start sm:justify-between">
+    <div className="space-y-6">
+      <header className="flex flex-col gap-4 border-b border-slate-200/80 pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
             {user?.first_name
@@ -116,7 +122,7 @@ export function DashboardPage() {
               : t("dashboard.howBusiness")}
           </p>
         </div>
-        {hasAnalytics ? <DataFreshnessBar /> : null}
+        {analyticsAccess.overview ? <DataFreshnessBar /> : null}
       </header>
 
       {hasAnalytics ? (
@@ -144,9 +150,18 @@ export function DashboardPage() {
         )
       ) : (
         <p className="rounded-lg border border-dashed bg-muted/30 px-4 py-8 text-center text-sm text-muted-foreground">
-          {t("common.emptyDefault")}
+          {emptyDashboardMessage}
         </p>
       )}
+
+      {user?.role === "manager" && hasAnalytics ? (
+        <section className="rounded-lg border border-dashed bg-muted/30 px-4 py-5">
+          <h2 className="text-sm font-medium">Team activity</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Team activity is not available from the current APIs.
+          </p>
+        </section>
+      ) : null}
 
       <section className="space-y-3">
         <h2 className="text-sm font-medium text-muted-foreground">{t("dashboard.goToWork")}</h2>

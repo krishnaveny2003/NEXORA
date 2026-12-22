@@ -1,41 +1,18 @@
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-
-from api.app.db.queries import NO_DATA_HINT, analytics_data_available, latest_pipeline_run_id
+from api.app.db.queries import NO_DATA_HINT, latest_pipeline_run_id
+from api.app.db.session import MongoAnalyticsSession
 
 
-def inventory_summary(db: Session) -> dict:
-    if not analytics_data_available(db):
-        return {
-            "pipeline_run_id": None,
-            "has_data": False,
-            "message": NO_DATA_HINT,
-            "stock_lot_count": 0,
-            "total_quantity": 0.0,
-            "pending_notifications": 0,
-        }
-    stock = db.execute(
-        text(
-            """
-            SELECT COUNT(*) AS cnt, COALESCE(SUM(quantity), 0) AS qty
-            FROM mart.inventory_enriched
-            """
-        )
-    ).mappings().one()
-    pending = db.execute(
-        text(
-            """
-            SELECT COUNT(*) FROM mart.inventory_notifications_enriched
-            WHERE notification_status = 'pending_validation'
-            """
-        )
-    ).scalar()
-    cnt = int(stock["cnt"])
+def inventory_summary(db: MongoAnalyticsSession) -> dict:
+    stock = db.documents("inventory", "inventory")
+    pending = [
+        row for row in db.documents("inventory", "inventory_notifications")
+        if row.get("status") == "pending_validation"
+    ]
     return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": cnt > 0,
-        "message": None,
-        "stock_lot_count": cnt,
-        "total_quantity": float(stock["qty"]),
-        "pending_notifications": int(pending or 0),
+        "pipeline_run_id": latest_pipeline_run_id(db) if stock else None,
+        "has_data": bool(stock),
+        "message": None if stock else NO_DATA_HINT,
+        "stock_lot_count": len(stock),
+        "total_quantity": sum(float(row.get("quantity") or 0) for row in stock),
+        "pending_notifications": len(pending),
     }

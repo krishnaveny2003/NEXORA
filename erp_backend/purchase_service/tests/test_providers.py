@@ -1,5 +1,6 @@
 """Tests for /api/v1/providers endpoints."""
 from tests.conftest import make_provider, make_purchase, make_raw_material
+from models import orm
 
 BASE = "/api/v1/providers"
 
@@ -116,12 +117,15 @@ class TestDeleteProvider:
         resp = client.delete(f"{BASE}/00000000-0000-0000-0000-000000000000", headers=purchasing_headers)
         assert resp.status_code == 404
 
-    def test_cannot_delete_with_purchases(self, client, db, purchasing_headers):
+    def test_soft_delete_with_purchases_preserves_history(self, client, db, purchasing_headers):
         m = make_raw_material(db)
         p = make_provider(db, first="Busy", last="Provider")
         make_purchase(db, m["raw_material_id"], p["provider_id"])
         resp = client.delete(f"{BASE}/{p['provider_id']}", headers=purchasing_headers)
-        assert resp.status_code == 409
+        assert resp.status_code == 204
+        provider = db.query(orm.Provider).filter_by(provider_id=p["provider_id"]).first()
+        assert provider.is_active is False
+        assert db.query(orm.Purchasing).count() == 1
 
 
 class TestSearchProviders:

@@ -55,7 +55,7 @@ Prefer a single, specific scope:
 | `frontend` | `erp_frontend` |
 | `analytics` | `erp-analytics` |
 | `compose` | Root `docker-compose.yml` / shared env wiring |
-| `schema` | Cross-service ORM / `schema_sync` / Alembic patterns |
+| `schema` | Cross-service MongoDB document and serialization patterns |
 
 Omit the scope when the change is truly repo-wide and no single area fits.
 
@@ -88,7 +88,7 @@ refactor: remove finance service and GL integrations
 ```text
 chore: ignore docs and align inventory notify NUMERIC DDL
 docs: refresh READMEs and commit UI screenshots
-chore(backend): add Alembic baselines for each service database
+chore(backend): describe MongoDB document schema changes
 ```
 
 ---

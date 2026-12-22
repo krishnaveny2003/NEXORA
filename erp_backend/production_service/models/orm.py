@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import DateTime, ForeignKey, Numeric, CheckConstraint, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db.base import Base
@@ -19,10 +19,10 @@ class IntermediaryProduct(Base):
     __tablename__ = "intermediary_products"
 
     intermediary_product_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(), primary_key=True, default=uuid.uuid4
     )
-    raw_material_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    inventory_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    raw_material_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
+    inventory_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
     production_date: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -52,10 +52,10 @@ class IntermediaryHistory(Base):
     __tablename__ = "intermediary_history"
 
     log_intermediary_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(), primary_key=True, default=uuid.uuid4
     )
     intermediary_product_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
+        Uuid(),
         ForeignKey("intermediary_products.intermediary_product_id"),
         nullable=False,
     )
@@ -77,10 +77,10 @@ class FinalProduct(Base):
     __tablename__ = "final_products"
 
     final_product_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(), primary_key=True, default=uuid.uuid4
     )
-    raw_material_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    inventory_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    raw_material_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
+    inventory_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
     production_date: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -108,10 +108,10 @@ class FinalHistory(Base):
     __tablename__ = "final_history"
 
     log_final_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(), primary_key=True, default=uuid.uuid4
     )
     final_product_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
+        Uuid(),
         ForeignKey("final_products.final_product_id"),
         nullable=False,
     )
@@ -138,15 +138,15 @@ class Waste(Base):
     )
 
     waste_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(), primary_key=True, default=uuid.uuid4
     )
     intermediary_product_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
+        Uuid(),
         ForeignKey("intermediary_products.intermediary_product_id"),
         nullable=True,
     )
     final_product_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
+        Uuid(),
         ForeignKey("final_products.final_product_id"),
         nullable=True,
     )

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 from models.orm import Department, Role
 
@@ -26,6 +26,14 @@ class SignUpRequest(BaseModel):
     password: str = Field(..., min_length=8, max_length=128)
     department: Department
     role: Role = Role.employee
+
+    @model_validator(mode="after")
+    def reject_admin_registration(self):
+        if self.department is Department.admin:
+            raise ValueError("Admin department is not available for public registration")
+        if self.role is Role.admin:
+            raise ValueError("Admin role assignment is not available for public registration")
+        return self
 
 
 class SignInRequest(BaseModel):
@@ -69,6 +77,12 @@ class AdminCreateUserRequest(BaseModel):
     password: str = Field(..., min_length=8, max_length=128)
     department: Department
     role: Role = Role.employee
+
+    @model_validator(mode="after")
+    def require_admin_role_for_admin_department(self):
+        if self.department is Department.admin and self.role is not Role.admin:
+            raise ValueError("Admin department requires the Admin role")
+        return self
 
 
 class AdminResetPasswordRequest(BaseModel):

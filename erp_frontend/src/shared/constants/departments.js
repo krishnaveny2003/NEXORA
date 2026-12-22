@@ -10,3 +10,18 @@ export const ROLES = [
   { value: "manager", label: "Manager" },
   { value: "admin", label: "Admin" },
 ];
+
+export const REGISTRATION_DEPARTMENTS = [
+  { value: "sales", label: "Sales" },
+  { value: "production", label: "Production" },
+  { value: "inventory", label: "Inventory" },
+  { value: "purchasing", label: "Purchasing" },
+  { value: "finance", label: "Finance" },
+  { value: "hr", label: "HR" },
+  { value: "admin", label: "Admin" },
+];
+
+export const REGISTRATION_ROLES = [
+  { value: "manager", label: "Manager" },
+  { value: "employee", label: "Employee" },
+];

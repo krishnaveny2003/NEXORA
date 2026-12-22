@@ -23,7 +23,7 @@ export function LoginPage() {
 
   useEffect(() => {
     if (isAuthenticated) {
-      navigate("/", { replace: true });
+      navigate("/dashboard", { replace: true });
     }
   }, [isAuthenticated, navigate]);
 
@@ -31,7 +31,7 @@ export function LoginPage() {
     e.preventDefault();
     const result = await dispatch(login({ username, password }));
     if (login.fulfilled.match(result)) {
-      navigate("/", { replace: true });
+      navigate("/dashboard", { replace: true });
     }
   }
 
@@ -40,8 +40,10 @@ export function LoginPage() {
   return (
     <AuthLayout>
       <Card className="w-full max-w-md">
-        <CardHeader>
-          <CardTitle>{t("auth.signIn")}</CardTitle>
+        <CardHeader className="items-center text-center">
+          <CardTitle className="w-full text-center text-3xl font-extrabold tracking-tight text-primary sm:text-4xl">
+            {t("auth.signIn")}
+          </CardTitle>
           <CardDescription>{t("auth.signInHint")}</CardDescription>
         </CardHeader>
         <CardContent>

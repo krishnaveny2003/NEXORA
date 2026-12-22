@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -222,7 +223,8 @@ def internal_consume_inventory(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot consume inventory with zero quantity",
         )
-    if payload.quantity > row.quantity:
+    consume_quantity = Decimal(str(payload.quantity))
+    if consume_quantity > row.quantity:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Insufficient quantity: requested {payload.quantity}, available {row.quantity}",
@@ -230,7 +232,7 @@ def internal_consume_inventory(
 
     previous = row.quantity
     previous_status = row.status
-    row.quantity = round(row.quantity - payload.quantity, 10)
+    row.quantity = round(row.quantity - consume_quantity, 10)
     if row.quantity == 0:
         row.status = InventoryStatus.consumed
     elif previous_status == InventoryStatus.released:
@@ -239,7 +241,7 @@ def internal_consume_inventory(
     now = datetime.now(timezone.utc)
     history = orm.InventoryHistory(
         inventory_id=row.id,
-        exit_quantity=payload.quantity,
+        exit_quantity=consume_quantity,
         previous_quantity=previous,
         current_quantity=row.quantity,
         occurred_at=now,

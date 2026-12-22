@@ -6,7 +6,6 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -161,40 +160,30 @@ def _emit_inventory_notification(db: Session, purchase: orm.Purchasing) -> None:
 )
 def get_purchase_stats(db: Session = Depends(get_db), _auth: AuthContext = Depends(require_purchasing_department)):
     """Return aggregated purchase KPIs: totals, by-status counts, top provider and material."""
-    totals = db.query(
-        func.count(orm.Purchasing.operation_id),
-        func.coalesce(func.sum(orm.Purchasing.quantity * orm.Purchasing.unit_price), 0),
-        func.coalesce(func.sum(orm.Purchasing.quantity), 0),
-    ).one()
-
-    by_status_rows = (
-        db.query(orm.Purchasing.status, func.count(orm.Purchasing.operation_id))
-        .group_by(orm.Purchasing.status)
-        .all()
-    )
-    by_status = {row[0].value: row[1] for row in by_status_rows}
-
-    top_provider_row = (
-        db.query(orm.Purchasing.provider_id, func.count(orm.Purchasing.operation_id).label("cnt"))
-        .group_by(orm.Purchasing.provider_id)
-        .order_by(func.count(orm.Purchasing.operation_id).desc())
-        .first()
-    )
-    top_material_row = (
-        db.query(orm.Purchasing.raw_material_id, func.count(orm.Purchasing.operation_id).label("cnt"))
-        .group_by(orm.Purchasing.raw_material_id)
-        .order_by(func.count(orm.Purchasing.operation_id).desc())
-        .first()
-    )
+    purchases = db.query(orm.Purchasing).all()
+    by_status: dict[str, int] = {}
+    provider_counts: dict[UUID, int] = {}
+    material_counts: dict[UUID, int] = {}
+    total_spent = 0
+    total_quantity = 0
+    for purchase in purchases:
+        status_name = purchase.status.value if hasattr(purchase.status, "value") else str(purchase.status)
+        by_status[status_name] = by_status.get(status_name, 0) + 1
+        provider_counts[purchase.provider_id] = provider_counts.get(purchase.provider_id, 0) + 1
+        material_counts[purchase.raw_material_id] = material_counts.get(purchase.raw_material_id, 0) + 1
+        total_spent += (purchase.quantity or 0) * (purchase.unit_price or 0)
+        total_quantity += purchase.quantity or 0
+    top_provider_id = max(provider_counts, key=provider_counts.get) if provider_counts else None
+    top_material_id = max(material_counts, key=material_counts.get) if material_counts else None
 
     logger.debug("Computed purchase stats")
     return schemas.PurchaseStats(
-        total_operations=int(totals[0]),
-        total_spent=round(float(totals[1]), 2),
-        total_quantity=round(float(totals[2]), 2),
+        total_operations=len(purchases),
+        total_spent=round(float(total_spent), 2),
+        total_quantity=round(float(total_quantity), 2),
         by_status=by_status,
-        top_provider_id=top_provider_row[0] if top_provider_row else None,
-        top_raw_material_id=top_material_row[0] if top_material_row else None,
+        top_provider_id=top_provider_id,
+        top_raw_material_id=top_material_id,
     )
 
 

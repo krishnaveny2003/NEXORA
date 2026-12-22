@@ -7,7 +7,7 @@ from core.security import get_current_user, hash_password, verify_password
 from db.session import get_db
 from logger import get_logger
 from models import orm, schemas
-from models.orm import Role
+from models.orm import Department, Role
 
 router = APIRouter(prefix="/users/me", tags=["users"])
 logger = get_logger(__name__)
@@ -115,6 +115,16 @@ def change_role(
     db: Session = Depends(get_db),
 ):
     """Update the authenticated user's role."""
+    if payload.role is Role.admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin role assignment is restricted to administrators",
+        )
+    if current_user.department is Department.admin:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Admin department requires the Admin role",
+        )
     current_user.role = payload.role
     db.commit()
     db.refresh(current_user)
@@ -133,6 +143,11 @@ def change_department(
     db: Session = Depends(get_db),
 ):
     """Update the authenticated user's department."""
+    if payload.department is Department.admin and current_user.role is not Role.admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin department assignment is restricted to administrators",
+        )
     current_user.department = payload.department
     db.commit()
     db.refresh(current_user)

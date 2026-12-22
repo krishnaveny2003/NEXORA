@@ -1,4 +1,4 @@
-/** Public URL for the Ethos brand logo (see public/ethos-logo.png). */
-export const LOGO_URL = "/ethos-logo.png";
-
-export const APP_NAME = "Ethos ERP";
+export const APP_NAME = "NEXORA";
+export const APP_TAGLINE = "Intelligent Enterprise. Secure AI.";
+export const LOGO_URL = "/NEXORA_LOGO.png";
+export const LOGO_ICON_URL = "/Nexora_Icon.webp";

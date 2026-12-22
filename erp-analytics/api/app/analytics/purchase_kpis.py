@@ -1,11 +1,14 @@
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-
-from api.app.db.queries import NO_DATA_HINT, analytics_data_available, latest_pipeline_run_id
+from api.app.db.queries import NO_DATA_HINT, latest_pipeline_run_id
+from api.app.db.session import MongoAnalyticsSession
 
 
-def purchase_summary(db: Session) -> dict:
-    if not analytics_data_available(db):
+def _purchases(db: MongoAnalyticsSession) -> list[dict]:
+    return db.documents("purchase", "purchasing")
+
+
+def purchase_summary(db: MongoAnalyticsSession) -> dict:
+    rows = _purchases(db)
+    if not rows:
         return {
             "has_data": False,
             "message": NO_DATA_HINT,
@@ -14,39 +17,23 @@ def purchase_summary(db: Session) -> dict:
             "total_spend": 0.0,
             "avg_unit_price": 0.0,
         }
-    row = db.execute(
-        text(
-            """
-            SELECT
-                COUNT(*) AS operation_count,
-                COALESCE(SUM(line_total), 0) AS total_spend,
-                COALESCE(AVG(unit_price), 0) AS avg_unit_price
-            FROM mart.purchasing_enriched
-            """
-        )
-    ).mappings().one()
-    operation_count = int(row["operation_count"])
+    spend = sum(float(row.get("quantity") or 0) * float(row.get("unit_price") or 0) for row in rows)
+    avg_price = sum(float(row.get("unit_price") or 0) for row in rows) / len(rows)
     return {
-        "has_data": operation_count > 0,
+        "has_data": True,
         "message": None,
         "pipeline_run_id": latest_pipeline_run_id(db),
-        "operation_count": operation_count,
-        "total_spend": float(row["total_spend"]),
-        "avg_unit_price": float(row["avg_unit_price"]),
+        "operation_count": len(rows),
+        "total_spend": spend,
+        "avg_unit_price": avg_price,
     }
 
 
-def purchase_by_status(db: Session) -> list[dict]:
-    if not analytics_data_available(db):
-        return []
-    rows = db.execute(
-        text(
-            """
-            SELECT status, COUNT(*) AS count, COALESCE(SUM(line_total), 0) AS amount
-            FROM mart.purchasing_enriched
-            GROUP BY status
-            ORDER BY count DESC
-            """
-        )
-    ).mappings().all()
-    return [dict(r) for r in rows]
+def purchase_by_status(db: MongoAnalyticsSession) -> list[dict]:
+    grouped: dict[str, dict] = {}
+    for row in _purchases(db):
+        status = row.get("status", "unknown")
+        item = grouped.setdefault(status, {"status": status, "count": 0, "amount": 0.0})
+        item["count"] += 1
+        item["amount"] += float(row.get("quantity") or 0) * float(row.get("unit_price") or 0)
+    return sorted(grouped.values(), key=lambda row: row["count"], reverse=True)

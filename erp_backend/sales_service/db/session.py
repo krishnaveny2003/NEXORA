@@ -1,38 +1,42 @@
+"""MongoDB-backed persistence for sales service."""
+
 import os
+import sys
+from pathlib import Path
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+try:
+    from common.mongo_session import MongoSession, initialize_mongo
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from common.mongo_session import MongoSession, initialize_mongo
 
-from db.base import Base
-
-
-def _database_url() -> str:
-    """Build PostgreSQL URL from environment variables."""
-    return os.getenv(
-        "DATABASE_URL",
-        "postgresql://postgres:postgres@localhost:5436/sales_db",
-    )
+_database = None
 
 
-engine = create_engine(_database_url(), pool_pre_ping=True)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+def _get_database():
+    global _database
+    if _database is None:
+        uri = os.getenv("MONGODB_URI", "mongodb://localhost:27017")
+        name = os.getenv("MONGODB_DATABASE", "sales_service")
+        _database = initialize_mongo(uri, name, ("models.orm",)).database
+    return _database
+
+
+class _SessionFactory:
+    def __call__(self):
+        return MongoSession(_get_database())
+
+
+SessionLocal = _SessionFactory()
 
 
 def get_db():
-    """Yield a database session for FastAPI dependency injection."""
-    db = SessionLocal()
+    session = SessionLocal()
     try:
-        yield db
+        yield session
     finally:
-        db.close()
+        session.close()
 
 
 def init_db() -> None:
-    """Create all tables if they do not exist, then apply idempotent schema sync."""
-    from models import orm  # noqa: F401
-    from db.schema_sync import ensure_schema
-
-    # Enum types (create_type=False on ORM) must exist before create_all on Postgres.
-    ensure_schema()
-    Base.metadata.create_all(bind=engine)
-    ensure_schema()
+    _get_database()

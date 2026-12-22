@@ -1,39 +1,17 @@
 # ERP backend services
 
-FastAPI microservices with **one PostgreSQL database per service**. Compose, env, and networking live at the **repository root**.
+The five FastAPI services use MongoDB Atlas through the shared `MONGODB_URI`.
+Each service writes to a separate database, configured by `MONGODB_DATABASE`.
+All ERP services use the shared Mongo persistence adapter in `common/mongo_session.py`.
 
-| Path | Role | API port | DB port |
-|------|------|----------|---------|
-| [`common/`](common/) | Shared logging, secrets, metrics, JWT helpers | — | — |
-| [`auth_service/`](auth_service/) | Users, JWT, departments/roles | 8005 | 5437 |
-| [`purchase_service/`](purchase_service/) | Materials, providers, purchase lifecycle | 8001* | 5433 |
-| [`inventory_service/`](inventory_service/) | Lots, history, receipt validation | 8002 | 5434 |
-| [`production_service/`](production_service/) | Intermediary / final / waste | 8003 | 5435 |
-| [`sales_service/`](sales_service/) | Catalog, sales, void | 8004 | 5436 |
+| Service | API port | Mongo database |
+|---|---:|---|
+| Auth | 8005 | `auth_service` |
+| Purchase | 8001 | `purchase_service` |
+| Inventory | 8002 | `inventory_service` |
+| Production | 8003 | `production_service` |
+| Sales | 8004 | `sales_service` |
 
-\* Host publish may use `PURCHASE_SERVICE_PORT` (often `8011` → container `8001`).
+Configure Atlas credentials, database user permissions, and network access as described in the repository root README. API routes and DTOs remain service-specific; references are stored as UUID values and cross-service relationships are resolved over the internal service APIs or by analytics.
 
-## Run
-
-```bash
-# From repository root (~/ERP)
-cp .env.example .env   # first time
-docker compose up -d --build
-```
-
-Images build from `erp_backend/` via [`common/Dockerfile.service`](common/Dockerfile.service) (copies `common/` + the service).
-
-| Probe | URL |
-|-------|-----|
-| Health | `GET http://localhost:<port>/health` |
-| Metrics | `GET http://localhost:<port>/metrics` |
-| OpenAPI | `http://localhost:<port>/docs` |
-
-## Cross-cutting
-
-- **RBAC:** JWT claims `department` + `role` from auth
-- **Internal calls:** `X-Service-Key` (`INTERNAL_SERVICE_KEY`)
-- **Money/qty:** `NUMERIC` / `Decimal` in OLTP
-- **Migrations:** `db/schema_sync.py` at boot + Alembic under each service
-
-Per-service details: `*/README.md`
+Run the full stack from the repository root with `docker compose up -d --build`.

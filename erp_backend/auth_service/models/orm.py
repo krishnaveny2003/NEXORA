@@ -9,10 +9,13 @@ from db.base import Base
 
 
 class Department(str, enum.Enum):
-    production = "production"
-    purchasing = "purchasing"
-    inventory = "inventory"
     sales = "sales"
+    production = "production"
+    inventory = "inventory"
+    purchasing = "purchasing"
+    finance = "finance"
+    hr = "hr"
+    admin = "admin"
 
 
 class Role(str, enum.Enum):

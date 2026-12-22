@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+import pytest
 from jose import jwt
 
 from models.orm import Department, Role
@@ -82,6 +83,51 @@ def test_signup_short_username_rejected(client):
     bad = {**SIGNUP_PAYLOAD, "username": "ab"}
     r = client.post("/api/v1/auth/sign-up", json=bad)
     assert r.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("department", "role"),
+    [
+        ("sales", "manager"),
+        ("sales", "employee"),
+        ("production", "manager"),
+        ("inventory", "employee"),
+        ("purchasing", "manager"),
+        ("finance", "employee"),
+        ("hr", "manager"),
+    ],
+)
+def test_signup_accepts_supported_department_role(client, department, role):
+    payload = {
+        **SIGNUP_PAYLOAD,
+        "department": department,
+        "role": role,
+        "email": f"{department}.{role}@example.com",
+        "username": f"{department}_{role}",
+    }
+
+    response = client.post("/api/v1/auth/sign-up", json=payload)
+
+    assert response.status_code == 201
+    assert response.json()["user"]["department"] == department
+    assert response.json()["user"]["role"] == role
+
+
+def test_signup_rejects_admin_department_without_role(client):
+    payload = {**SIGNUP_PAYLOAD, "department": "admin"}
+    payload.pop("role")
+
+    response = client.post("/api/v1/auth/sign-up", json=payload)
+
+    assert response.status_code == 422
+
+
+def test_signup_rejects_admin_role(client):
+    payload = {**SIGNUP_PAYLOAD, "role": "admin"}
+
+    response = client.post("/api/v1/auth/sign-up", json=payload)
+
+    assert response.status_code == 422
 
 
 # ---------------------------------------------------------------------------

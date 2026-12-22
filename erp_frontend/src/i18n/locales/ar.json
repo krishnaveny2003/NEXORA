@@ -1,6 +1,8 @@
 {
   "nav": {
     "dashboard": "لوحة التحكم",
+    "workspace": "مساحة العمل",
+    "account": "الحساب",
     "purchasing": "المشتريات",
     "stock": "المخزون",
     "production": "الإنتاج",
@@ -115,6 +117,9 @@
   "dashboard": {
     "hello": "مرحبًا",
     "helloName": "مرحبًا، {{name}}",
+    "searchPlaceholder": "ابحث عن أي شيء...",
+    "searchUnavailable": "يتوفر البحث في قوائم المبيعات والمشتريات والمخزون والإنتاج.",
+    "inventoryNotificationsUnavailable": "إشعارات المخزون متاحة فقط للحسابات المصرح لها بالوصول إلى المخزون.",
     "howBusiness": "أداء الأعمال",
     "atAGlance": "لمحة عامة",
     "goToWork": "الانتقال للعمل",

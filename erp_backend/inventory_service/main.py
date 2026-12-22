@@ -15,7 +15,8 @@ load_dotenv(f".env.{env}")
 load_dotenv(".env")
 
 settings = get_settings()
-os.environ.setdefault("DATABASE_URL", settings.database_url)
+os.environ.setdefault("MONGODB_URI", settings.mongodb_uri)
+os.environ.setdefault("MONGODB_DATABASE", settings.mongodb_database)
 
 setup_logging(
     settings.log_level,
@@ -32,7 +33,7 @@ async def lifespan(_app: FastAPI):
     """Initialize database tables on application startup."""
     logger.info("Starting %s (env=%s)", settings.app_name, settings.app_env)
     init_db()
-    logger.info("Database tables initialized")
+    logger.info("MongoDB connection and indexes initialized")
     yield
     logger.info("Shutting down %s", settings.app_name)
 

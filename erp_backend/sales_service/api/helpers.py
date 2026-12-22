@@ -56,7 +56,7 @@ def resolve_total_price(quantity: float, unit_price: float, total_price: float |
     """Use provided total or derive quantity × unit price."""
     if total_price is not None:
         return total_price
-    return round(quantity * unit_price, 2)
+    return round(float(quantity) * float(unit_price), 2)
 
 
 def get_product_or_404(db: Session, product_id: UUID) -> orm.Product:

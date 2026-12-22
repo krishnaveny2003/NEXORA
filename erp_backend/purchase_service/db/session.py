@@ -1,76 +1,42 @@
+"""MongoDB-backed persistence for purchase service."""
+
 import os
+import sys
+from pathlib import Path
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+try:
+    from common.mongo_session import MongoSession, initialize_mongo
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from common.mongo_session import MongoSession, initialize_mongo
 
-from db.base import Base
-
-_engine = None
-_SessionLocal = None
-
-
-def _get_engine():
-    global _engine, _SessionLocal
-    if _engine is None:
-        url = os.getenv(
-            "DATABASE_URL",
-            "postgresql://postgres:postgres@localhost:5432/Purchasing_db",
-        )
-        _engine = create_engine(url, pool_pre_ping=True)
-        _SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
-    return _engine
+_database = None
 
 
-class _LazyEngine:
-    """Proxy so module-level 'engine' stays importable while engine creation stays lazy."""
-    def __getattr__(self, name):
-        return getattr(_get_engine(), name)
-
-    def connect(self, *a, **kw):
-        return _get_engine().connect(*a, **kw)
-
-    def execute(self, *a, **kw):
-        return _get_engine().execute(*a, **kw)
-
-    def begin(self, *a, **kw):
-        return _get_engine().begin(*a, **kw)
-
-    def dispose(self, *a, **kw):
-        return _get_engine().dispose(*a, **kw)
+def _get_database():
+    global _database
+    if _database is None:
+        uri = os.getenv("MONGODB_URI", "mongodb://localhost:27017")
+        name = os.getenv("MONGODB_DATABASE", "purchase_service")
+        _database = initialize_mongo(uri, name, ("models.orm",)).database
+    return _database
 
 
-class _LazySessionLocal:
-    """Proxy so module-level 'SessionLocal' stays importable."""
-    def __call__(self, *a, **kw):
-        if _SessionLocal is None:
-            _get_engine()
-        return _SessionLocal(*a, **kw)
-
-    def __getattr__(self, name):
-        if _SessionLocal is None:
-            _get_engine()
-        return getattr(_SessionLocal, name)
+class _SessionFactory:
+    def __call__(self):
+        return MongoSession(_get_database())
 
 
-engine = _LazyEngine()
-SessionLocal = _LazySessionLocal()
+SessionLocal = _SessionFactory()
 
 
 def get_db():
-    """Yield a database session for FastAPI dependency injection."""
-    if _SessionLocal is None:
-        _get_engine()
-    db = _SessionLocal()
+    session = SessionLocal()
     try:
-        yield db
+        yield session
     finally:
-        db.close()
+        session.close()
 
 
 def init_db() -> None:
-    """Create all tables if they do not exist and apply schema migrations."""
-    from db.schema_sync import ensure_schema
-    from models import orm  # noqa: F401
-
-    Base.metadata.create_all(bind=_get_engine())
-    ensure_schema()
+    _get_database()

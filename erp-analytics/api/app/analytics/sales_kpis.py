@@ -1,11 +1,14 @@
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-
-from api.app.db.queries import NO_DATA_HINT, analytics_data_available, latest_pipeline_run_id
+from api.app.db.queries import NO_DATA_HINT, latest_pipeline_run_id
+from api.app.db.session import MongoAnalyticsSession
 
 
-def sales_summary(db: Session) -> dict:
-    if not analytics_data_available(db):
+def _recorded_sales(db: MongoAnalyticsSession) -> list[dict]:
+    return db.documents("sales", "sales")
+
+
+def sales_summary(db: MongoAnalyticsSession) -> dict:
+    sales = _recorded_sales(db)
+    if not sales:
         return {
             "pipeline_run_id": None,
             "has_data": False,
@@ -15,46 +18,39 @@ def sales_summary(db: Session) -> dict:
             "total_quantity": 0.0,
             "avg_order_value": 0.0,
         }
-    row = db.execute(
-        text(
-            """
-            SELECT
-                COUNT(*) AS sale_count,
-                COALESCE(SUM(total_price), 0) AS total_revenue,
-                COALESCE(SUM(quantity), 0) AS total_quantity
-            FROM mart.sales_enriched
-            """
-        )
-    ).mappings().one()
-    sale_count = int(row["sale_count"])
-    total_revenue = float(row["total_revenue"])
+    valid = [sale for sale in sales if sale.get("status", "recorded") == "recorded"]
+    revenue = sum(float(sale.get("total_price") or 0) for sale in valid)
+    quantity = sum(float(sale.get("quantity") or 0) for sale in valid)
     return {
         "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": sale_count > 0,
+        "has_data": bool(valid),
         "message": None,
-        "total_revenue": total_revenue,
-        "sale_count": sale_count,
-        "total_quantity": float(row["total_quantity"]),
-        "avg_order_value": total_revenue / sale_count if sale_count else 0.0,
+        "total_revenue": revenue,
+        "sale_count": len(valid),
+        "total_quantity": quantity,
+        "avg_order_value": revenue / len(valid) if valid else 0.0,
     }
 
 
-def sales_by_product(db: Session) -> list[dict]:
-    if not analytics_data_available(db):
-        return []
-    rows = db.execute(
-        text(
-            """
-            SELECT
-                product_id,
-                product_name,
-                COUNT(*) AS sale_count,
-                COALESCE(SUM(total_price), 0) AS revenue,
-                COALESCE(SUM(quantity), 0) AS quantity_sold
-            FROM mart.sales_enriched
-            GROUP BY product_id, product_name
-            ORDER BY revenue DESC
-            """
+def sales_by_product(db: MongoAnalyticsSession) -> list[dict]:
+    products = {str(item.get("product_id")): item for item in db.documents("sales", "products")}
+    grouped: dict[str, dict] = {}
+    for sale in _recorded_sales(db):
+        if sale.get("status", "recorded") != "recorded":
+            continue
+        product_id = str(sale.get("product_id") or "")
+        product = products.get(product_id, {})
+        row = grouped.setdefault(
+            product_id,
+            {
+                "product_id": product_id,
+                "product_name": product.get("product_name"),
+                "sale_count": 0,
+                "revenue": 0.0,
+                "quantity_sold": 0.0,
+            },
         )
-    ).mappings().all()
-    return [dict(r) for r in rows]
+        row["sale_count"] += 1
+        row["revenue"] += float(sale.get("total_price") or 0)
+        row["quantity_sold"] += float(sale.get("quantity") or 0)
+    return sorted(grouped.values(), key=lambda row: row["revenue"], reverse=True)

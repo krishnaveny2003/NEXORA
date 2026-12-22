@@ -1,1181 +1,448 @@
-"""Chart-oriented aggregations for frontend reporting (line, bar, pie charts)."""
+"""MongoDB-backed chart and operational reports."""
 
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from statistics import median
 from typing import Literal
 
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-
-from api.app.db.queries import NO_DATA_HINT, analytics_data_available, latest_pipeline_run_id
+from api.app.db.queries import NO_DATA_HINT, latest_pipeline_run_id
+from api.app.db.session import MongoAnalyticsSession
 
 Granularity = Literal["day", "week", "month"]
-_VALID_GRANULARITY = frozenset({"day", "week", "month"})
 
 
-def _granularity(value: str) -> Granularity:
-    return value if value in _VALID_GRANULARITY else "month"
+def _docs(db, domain, name):
+    return db.documents(domain, name)
 
 
-def _period_label(period) -> str:
-    return period.isoformat() if hasattr(period, "isoformat") else str(period)
-
-
-def _empty_time_series(granularity: str) -> dict:
+def _meta(db, has_data):
     return {
-        "pipeline_run_id": None,
-        "has_data": False,
-        "message": NO_DATA_HINT,
-        "granularity": granularity,
-        "points": [],
+        "pipeline_run_id": latest_pipeline_run_id(db) if has_data else None,
+        "has_data": bool(has_data),
+        "message": None if has_data else NO_DATA_HINT,
     }
 
 
-def _empty_category() -> dict:
-    return {
-        "pipeline_run_id": None,
-        "has_data": False,
-        "message": NO_DATA_HINT,
-        "points": [],
-    }
+def _dt(value):
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
 
 
-def _empty_multi_series(granularity: str) -> dict:
-    return {
-        "pipeline_run_id": None,
-        "has_data": False,
-        "message": NO_DATA_HINT,
-        "granularity": granularity,
-        "series": [],
-    }
+def _period(value, granularity):
+    dt = _dt(value)
+    if dt is None:
+        return None
+    if granularity == "day":
+        return dt.date().isoformat()
+    if granularity == "week":
+        return (dt.date() - timedelta(days=dt.weekday())).isoformat()
+    return dt.date().replace(day=1).isoformat()
 
 
-def sales_revenue_trend(db: Session, granularity: str = "month") -> dict:
-    g = _granularity(granularity)
-    if not analytics_data_available(db):
-        return _empty_time_series(g)
-    rows = db.execute(
-        text(
-            f"""
-            SELECT
-                date_trunc('{g}', operation_date)::date AS period,
-                COALESCE(SUM(total_price), 0) AS value,
-                COUNT(*)::int AS count
-            FROM mart.sales_enriched
-            GROUP BY 1
-            ORDER BY 1
-            """
-        )
-    ).mappings().all()
+def _series(db, rows, date_key, value_fn, granularity):
+    groups = defaultdict(lambda: {"value": 0.0, "count": 0})
+    for row in rows:
+        period = _period(row.get(date_key), granularity)
+        if period is None:
+            continue
+        groups[period]["value"] += float(value_fn(row) or 0)
+        groups[period]["count"] += 1
     points = [
-        {
-            "period": _period_label(r["period"]),
-            "value": float(r["value"]),
-            "count": int(r["count"]),
-        }
-        for r in rows
+        {"period": period, **values}
+        for period, values in sorted(groups.items())
     ]
-
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "granularity": g,
-        "points": points,
-    }
+    return {**_meta(db, bool(points)), "granularity": granularity, "points": points}
 
 
-def sales_top_products(db: Session, limit: int = 10) -> dict:
-    if not analytics_data_available(db):
-        return _empty_category()
-    rows = db.execute(
-        text(
-            """
-            SELECT
-                COALESCE(product_name, product_id, 'Unknown') AS label,
-                COALESCE(SUM(total_price), 0) AS value,
-                COUNT(*)::int AS count
-            FROM mart.sales_enriched
-            GROUP BY product_id, product_name
-            ORDER BY value DESC
-            LIMIT :limit
-            """
-        ),
-        {"limit": limit},
-    ).mappings().all()
+def _category(db, rows, key_fn, value_fn, limit=None):
+    groups = defaultdict(lambda: {"value": 0.0, "count": 0})
+    for row in rows:
+        label = str(key_fn(row) or "Unknown")
+        groups[label]["value"] += float(value_fn(row) or 0)
+        groups[label]["count"] += 1
     points = [
-        {"label": r["label"], "value": float(r["value"]), "count": int(r["count"])}
-        for r in rows
+        {"label": label, **values}
+        for label, values in sorted(groups.items(), key=lambda item: item[1]["value"], reverse=True)
     ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "points": points,
+    if limit is not None:
+        points = points[:limit]
+    return {**_meta(db, bool(points)), "points": points}
+
+
+def _sales(db):
+    return [row for row in _docs(db, "sales", "sales") if row.get("status", "recorded") == "recorded"]
+
+
+def _purchases(db):
+    return _docs(db, "purchase", "purchasing")
+
+
+def sales_revenue_trend(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    g = granularity if granularity in {"day", "week", "month"} else "month"
+    return _series(db, _sales(db), "operation_date", lambda row: row.get("total_price"), g)
+
+
+def sales_top_products(db: MongoAnalyticsSession, limit: int = 10) -> dict:
+    products = {str(row.get("product_id")): row for row in _docs(db, "sales", "products")}
+    return _category(
+        db, _sales(db),
+        lambda row: products.get(str(row.get("product_id")), {}).get("product_name") or row.get("product_id"),
+        lambda row: row.get("total_price"), limit,
+    )
+
+
+def purchase_spend_trend(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    g = granularity if granularity in {"day", "week", "month"} else "month"
+    return _series(db, _purchases(db), "created_at", lambda row: float(row.get("quantity") or 0) * float(row.get("unit_price") or 0), g)
+
+
+def purchase_by_status_chart(db: MongoAnalyticsSession) -> dict:
+    return _category(db, _purchases(db), lambda row: row.get("status"), lambda row: float(row.get("quantity") or 0) * float(row.get("unit_price") or 0))
+
+
+def purchase_top_providers(db: MongoAnalyticsSession, limit: int = 10) -> dict:
+    providers = {str(row.get("provider_id")): row for row in _docs(db, "purchase", "providers")}
+    def label(row):
+        provider = providers.get(str(row.get("provider_id")), {})
+        return " ".join(filter(None, (provider.get("first_name"), provider.get("last_name")))) or provider.get("company_name") or row.get("provider_id")
+    return _category(db, _purchases(db), label, lambda row: float(row.get("quantity") or 0) * float(row.get("unit_price") or 0), limit)
+
+
+def purchase_top_raw_materials(db: MongoAnalyticsSession, limit: int = 10) -> dict:
+    materials = {str(row.get("raw_material_id")): row for row in _docs(db, "purchase", "raw_materials")}
+    return _category(
+        db, _purchases(db),
+        lambda row: materials.get(str(row.get("raw_material_id")), {}).get("raw_material_name") or row.get("raw_material_id"),
+        lambda row: float(row.get("quantity") or 0) * float(row.get("unit_price") or 0), limit,
+    )
+
+
+def inventory_by_status_chart(db: MongoAnalyticsSession) -> dict:
+    return _category(db, _docs(db, "inventory", "inventory"), lambda row: row.get("status"), lambda row: row.get("quantity"))
+
+
+def inventory_stock_by_material(db: MongoAnalyticsSession, limit: int = 15) -> dict:
+    materials = {str(row.get("raw_material_id")): row for row in _docs(db, "purchase", "raw_materials")}
+    return _category(
+        db, _docs(db, "inventory", "inventory"),
+        lambda row: materials.get(str(row.get("raw_material_id")), {}).get("raw_material_name") or row.get("raw_material_id"),
+        lambda row: row.get("quantity"), limit,
+    )
+
+
+def production_output_trend(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    g = granularity if granularity in {"day", "week", "month"} else "month"
+    sources = {
+        "intermediary": _docs(db, "production", "intermediary_products"),
+        "final": _docs(db, "production", "final_products"),
     }
+    series = []
+    for name, rows in sources.items():
+        report = _series(db, rows, "production_date", lambda row: row.get(f"{name}_product_quantity") or row.get("final_product_quantity") or row.get("intermediary_product_quantity"), g)
+        series.append({"name": name, "points": [{"period": p["period"], "value": p["value"]} for p in report["points"]]})
+    return {**_meta(db, any(item["points"] for item in series)), "granularity": g, "series": series}
 
 
-def purchase_spend_trend(db: Session, granularity: str = "month") -> dict:
-    g = _granularity(granularity)
-    if not analytics_data_available(db):
-        return _empty_time_series(g)
-    rows = db.execute(
-        text(
-            f"""
-            SELECT
-                date_trunc('{g}', created_at)::date AS period,
-                COALESCE(SUM(line_total), 0) AS value,
-                COUNT(*)::int AS count
-            FROM mart.purchasing_enriched
-            GROUP BY 1
-            ORDER BY 1
-            """
-        )
-    ).mappings().all()
-    points = [
-        {
-            "period": _period_label(r["period"]),
-            "value": float(r["value"]),
-            "count": int(r["count"]),
-        }
-        for r in rows
-    ]
+def production_cost_trend(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    g = granularity if granularity in {"day", "week", "month"} else "month"
+    rows = _docs(db, "production", "intermediary_products") + _docs(db, "production", "final_products")
+    return _series(db, rows, "production_date", lambda row: row.get("total_cost"), g)
+
+
+def _supply_rows(db):
+    purchases = _purchases(db)
+    materials = {str(row.get("raw_material_id")): row for row in _docs(db, "purchase", "raw_materials")}
+    lots = _docs(db, "inventory", "inventory")
+    intermediary = _docs(db, "production", "intermediary_products")
+    final = _docs(db, "production", "final_products")
+    rows = []
+    for purchase in purchases:
+        op = str(purchase.get("operation_id"))
+        linked_lots = [lot for lot in lots if str(lot.get("source_purchase_operation_id")) == op]
+        for lot in linked_lots or [None]:
+            lot_id = str(lot.get("id")) if lot else None
+            linked_intermediary = [r for r in intermediary if str(r.get("inventory_id")) == lot_id]
+            linked_final = [r for r in final if str(r.get("inventory_id")) == lot_id]
+            material = materials.get(str(purchase.get("raw_material_id")), {})
+            rows.append({
+                "purchase_operation_id": op,
+                "inventory_id": lot_id,
+                "raw_material_id": purchase.get("raw_material_id"),
+                "raw_material_name": material.get("raw_material_name"),
+                "purchase_quantity": purchase.get("quantity"),
+                "purchase_unit_price": purchase.get("unit_price"),
+                "purchase_status": purchase.get("status"),
+                "inventory_quantity": lot.get("quantity") if lot else None,
+                "inventory_status": lot.get("status") if lot else None,
+                "intermediary_product_id": [r.get("intermediary_product_id") for r in linked_intermediary],
+                "final_product_id": [r.get("final_product_id") for r in linked_final],
+                "purchase_date": purchase.get("created_at"),
+                "inventory_entry": lot.get("entry_date") if lot else None,
+                "lot_expiry": lot.get("expiration_date") if lot else None,
+            })
+    return rows
+
+
+def supply_chain_list(db: MongoAnalyticsSession, limit: int = 50) -> dict:
+    rows = sorted(_supply_rows(db), key=lambda row: _dt(row.get("purchase_date")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:limit]
+    items = [{
+        "purchase_operation_id": row["purchase_operation_id"],
+        "raw_material_name": row["raw_material_name"],
+        "purchase_status": row["purchase_status"],
+        "lot_count": int(row["inventory_id"] is not None),
+        "intermediary_count": len(row["intermediary_product_id"]),
+        "final_count": len(row["final_product_id"]),
+        "purchase_date": row["purchase_date"],
+    } for row in rows]
+    return {**_meta(db, bool(items)), "items": items}
+
+
+def supply_chain_trace(db: MongoAnalyticsSession, purchase_operation_id: str) -> dict:
+    rows = [row for row in _supply_rows(db) if row["purchase_operation_id"] == purchase_operation_id]
+    return {**_meta(db, bool(rows)), "purchase_operation_id": purchase_operation_id, "chain": rows}
+
+
+def supply_chain_by_inventory(db: MongoAnalyticsSession, inventory_id: str) -> dict:
+    rows = [row for row in _supply_rows(db) if row.get("inventory_id") == inventory_id]
     return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "granularity": g,
-        "points": points,
-    }
-
-
-def purchase_by_status_chart(db: Session) -> dict:
-    if not analytics_data_available(db):
-        return _empty_category()
-    rows = db.execute(
-        text(
-            """
-            SELECT
-                COALESCE(status, 'unknown') AS label,
-                COALESCE(SUM(line_total), 0) AS value,
-                COUNT(*)::int AS count
-            FROM mart.purchasing_enriched
-            GROUP BY status
-            ORDER BY count DESC
-            """
-        )
-    ).mappings().all()
-    points = [
-        {"label": r["label"], "value": float(r["value"]), "count": int(r["count"])}
-        for r in rows
-    ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "points": points,
-    }
-
-
-def purchase_top_providers(db: Session, limit: int = 10) -> dict:
-    if not analytics_data_available(db):
-        return _empty_category()
-    rows = db.execute(
-        text(
-            """
-            SELECT
-                COALESCE(
-                    NULLIF(TRIM(CONCAT(provider_first_name, ' ', provider_last_name)), ''),
-                    provider_company,
-                    provider_id,
-                    'Unknown'
-                ) AS label,
-                COALESCE(SUM(line_total), 0) AS value,
-                COUNT(*)::int AS count
-            FROM mart.purchasing_enriched
-            GROUP BY provider_id, provider_first_name, provider_last_name, provider_company
-            ORDER BY value DESC
-            LIMIT :limit
-            """
-        ),
-        {"limit": limit},
-    ).mappings().all()
-    points = [
-        {"label": r["label"], "value": float(r["value"]), "count": int(r["count"])}
-        for r in rows
-    ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "points": points,
-    }
-
-
-def purchase_top_raw_materials(db: Session, limit: int = 10) -> dict:
-    if not analytics_data_available(db):
-        return _empty_category()
-    rows = db.execute(
-        text(
-            """
-            SELECT
-                COALESCE(raw_material_name, raw_material_id, 'Unknown') AS label,
-                COALESCE(SUM(line_total), 0) AS value,
-                COUNT(*)::int AS count
-            FROM mart.purchasing_enriched
-            GROUP BY raw_material_id, raw_material_name
-            ORDER BY value DESC
-            LIMIT :limit
-            """
-        ),
-        {"limit": limit},
-    ).mappings().all()
-    points = [
-        {"label": r["label"], "value": float(r["value"]), "count": int(r["count"])}
-        for r in rows
-    ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "points": points,
-    }
-
-
-def inventory_by_status_chart(db: Session) -> dict:
-    if not analytics_data_available(db):
-        return _empty_category()
-    rows = db.execute(
-        text(
-            """
-            SELECT
-                COALESCE(status, 'unknown') AS label,
-                COALESCE(SUM(quantity), 0) AS value,
-                COUNT(*)::int AS count
-            FROM mart.inventory_enriched
-            GROUP BY status
-            ORDER BY value DESC
-            """
-        )
-    ).mappings().all()
-    points = [
-        {"label": r["label"], "value": float(r["value"]), "count": int(r["count"])}
-        for r in rows
-    ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "points": points,
-    }
-
-
-def inventory_stock_by_material(db: Session, limit: int = 15) -> dict:
-    if not analytics_data_available(db):
-        return _empty_category()
-    rows = db.execute(
-        text(
-            """
-            SELECT
-                COALESCE(raw_material_name, raw_material_id, 'Unknown') AS label,
-                COALESCE(SUM(quantity), 0) AS value,
-                COUNT(*)::int AS count
-            FROM mart.inventory_enriched
-            GROUP BY raw_material_id, raw_material_name
-            ORDER BY value DESC
-            LIMIT :limit
-            """
-        ),
-        {"limit": limit},
-    ).mappings().all()
-    points = [
-        {"label": r["label"], "value": float(r["value"]), "count": int(r["count"])}
-        for r in rows
-    ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "points": points,
-    }
-
-
-def production_output_trend(db: Session, granularity: str = "month") -> dict:
-    g = _granularity(granularity)
-    if not analytics_data_available(db):
-        return _empty_multi_series(g)
-
-    def _series(name: str, table: str) -> dict:
-        rows = db.execute(
-            text(
-                f"""
-                SELECT
-                    date_trunc('{g}', production_date)::date AS period,
-                    COUNT(*)::float AS value
-                FROM mart.{table}
-                WHERE production_date IS NOT NULL
-                GROUP BY 1
-                ORDER BY 1
-                """
-            )
-        ).mappings().all()
-        return {
-            "name": name,
-            "points": [
-                {"period": _period_label(r["period"]), "value": float(r["value"])}
-                for r in rows
-            ],
-        }
-
-    series = [
-        _series("intermediary", "production_intermediary_enriched"),
-        _series("final", "production_final_enriched"),
-    ]
-    has_data = any(s["points"] for s in series)
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": has_data,
-        "message": None,
-        "granularity": g,
-        "series": series,
-    }
-
-
-def production_cost_trend(db: Session, granularity: str = "month") -> dict:
-    g = _granularity(granularity)
-    if not analytics_data_available(db):
-        return _empty_time_series(g)
-    rows = db.execute(
-        text(
-            f"""
-            SELECT period, COALESCE(SUM(cost), 0) AS value, COUNT(*)::int AS count
-            FROM (
-                SELECT
-                    date_trunc('{g}', production_date)::date AS period,
-                    total_cost AS cost
-                FROM mart.production_intermediary_enriched
-                WHERE production_date IS NOT NULL
-                UNION ALL
-                SELECT
-                    date_trunc('{g}', production_date)::date AS period,
-                    total_cost AS cost
-                FROM mart.production_final_enriched
-                WHERE production_date IS NOT NULL
-            ) combined
-            GROUP BY period
-            ORDER BY period
-            """
-        )
-    ).mappings().all()
-    points = [
-        {
-            "period": _period_label(r["period"]),
-            "value": float(r["value"]),
-            "count": int(r["count"]),
-        }
-        for r in rows
-    ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "granularity": g,
-        "points": points,
-    }
-
-
-def supply_chain_list(db: Session, limit: int = 50) -> dict:
-    if not analytics_data_available(db):
-        return {"has_data": False, "message": NO_DATA_HINT, "items": []}
-    rows = db.execute(
-        text(
-            """
-            SELECT
-                sc.purchase_operation_id,
-                sc.raw_material_name,
-                sc.purchase_status,
-                COUNT(DISTINCT NULLIF(sc.inventory_id, ''))          AS lot_count,
-                COUNT(DISTINCT NULLIF(sc.intermediary_product_id, '')) AS intermediary_count,
-                COUNT(DISTINCT NULLIF(sc.final_product_id, ''))       AS final_count,
-                pe.created_at AS purchase_date
-            FROM mart.supply_chain sc
-            LEFT JOIN mart.purchasing_enriched pe
-                ON pe.operation_id = sc.purchase_operation_id
-            GROUP BY
-                sc.purchase_operation_id, sc.raw_material_name,
-                sc.purchase_status, pe.created_at
-            ORDER BY pe.created_at DESC NULLS LAST
-            LIMIT :limit
-            """
-        ),
-        {"limit": limit},
-    ).mappings().all()
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(rows) > 0,
-        "items": [dict(r) for r in rows],
-    }
-
-
-_SUPPLY_CHAIN_SELECT = """
-            SELECT
-                sc.purchase_operation_id,
-                sc.inventory_id,
-                sc.raw_material_id,
-                sc.raw_material_name,
-                sc.purchase_quantity,
-                sc.purchase_unit_price,
-                sc.purchase_status,
-                sc.inventory_quantity,
-                sc.inventory_status,
-                sc.intermediary_product_id,
-                sc.final_product_id,
-                pe.provider_first_name,
-                pe.provider_last_name,
-                pe.provider_company,
-                pe.created_at      AS purchase_date,
-                ie.entry_date      AS inventory_entry,
-                ie.expiration_date AS lot_expiry
-            FROM mart.supply_chain sc
-            LEFT JOIN mart.purchasing_enriched pe
-                ON pe.operation_id = sc.purchase_operation_id
-            LEFT JOIN mart.inventory_enriched ie
-                ON ie.inventory_id = sc.inventory_id
-"""
-
-
-def supply_chain_trace(db: Session, purchase_operation_id: str) -> dict:
-    if not analytics_data_available(db):
-        return {
-            "has_data": False,
-            "message": NO_DATA_HINT,
-            "purchase_operation_id": purchase_operation_id,
-            "chain": [],
-        }
-    rows = db.execute(
-        text(
-            f"""
-            {_SUPPLY_CHAIN_SELECT}
-            WHERE sc.purchase_operation_id = :op_id
-            ORDER BY ie.entry_date NULLS LAST
-            """
-        ),
-        {"op_id": purchase_operation_id},
-    ).mappings().all()
-    chain = [dict(r) for r in rows]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(chain) > 0,
-        "purchase_operation_id": purchase_operation_id,
-        "chain": chain,
-    }
-
-
-def supply_chain_by_inventory(db: Session, inventory_id: str) -> dict:
-    """Lot genealogy: resolve supply chain from an inventory lot id."""
-    if not analytics_data_available(db):
-        return {
-            "has_data": False,
-            "message": NO_DATA_HINT,
-            "inventory_id": inventory_id,
-            "purchase_operation_id": None,
-            "chain": [],
-        }
-    rows = db.execute(
-        text(
-            f"""
-            {_SUPPLY_CHAIN_SELECT}
-            WHERE sc.inventory_id = :inv_id
-            ORDER BY ie.entry_date NULLS LAST
-            """
-        ),
-        {"inv_id": inventory_id},
-    ).mappings().all()
-    chain = [dict(r) for r in rows]
-    purchase_op = chain[0]["purchase_operation_id"] if chain else None
-    if not chain:
-        # Fallback: lot exists with source purchase but not yet in supply_chain mart
-        row = db.execute(
-            text(
-                """
-                SELECT source_purchase_operation_id
-                FROM mart.inventory_enriched
-                WHERE inventory_id = :inv_id
-                LIMIT 1
-                """
-            ),
-            {"inv_id": inventory_id},
-        ).mappings().first()
-        if row and row["source_purchase_operation_id"]:
-            return supply_chain_trace(db, row["source_purchase_operation_id"])
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(chain) > 0,
+        **_meta(db, bool(rows)),
         "inventory_id": inventory_id,
-        "purchase_operation_id": purchase_op,
-        "chain": chain,
+        "purchase_operation_id": rows[0]["purchase_operation_id"] if rows else None,
+        "chain": rows,
     }
 
 
-def margin_pnl_trend(db: Session, granularity: str = "month") -> dict:
-    """Sales revenue − purchase spend − production cost by period."""
-    g = _granularity(granularity)
-    if not analytics_data_available(db):
-        return _empty_time_series(g)
-    rows = db.execute(
-        text(
-            f"""
-            WITH sales_buckets AS (
-                SELECT
-                    date_trunc('{g}', operation_date)::date AS period,
-                    COALESCE(SUM(total_price), 0) AS sales_revenue
-                FROM mart.sales_enriched
-                GROUP BY 1
-            ),
-            purchase_buckets AS (
-                SELECT
-                    date_trunc('{g}', created_at)::date AS period,
-                    COALESCE(SUM(line_total), 0) AS purchase_spend
-                FROM mart.purchasing_enriched
-                GROUP BY 1
-            ),
-            production_buckets AS (
-                SELECT period, COALESCE(SUM(cost), 0) AS production_cost
-                FROM (
-                    SELECT date_trunc('{g}', production_date)::date AS period, total_cost AS cost
-                    FROM mart.production_intermediary_enriched
-                    WHERE production_date IS NOT NULL
-                    UNION ALL
-                    SELECT date_trunc('{g}', production_date)::date AS period, total_cost AS cost
-                    FROM mart.production_final_enriched
-                    WHERE production_date IS NOT NULL
-                ) combined
-                GROUP BY period
-            ),
-            periods AS (
-                SELECT period FROM sales_buckets
-                UNION SELECT period FROM purchase_buckets
-                UNION SELECT period FROM production_buckets
-            )
-            SELECT
-                p.period,
-                COALESCE(s.sales_revenue, 0) AS sales_revenue,
-                COALESCE(pu.purchase_spend, 0) AS purchase_spend,
-                COALESCE(pr.production_cost, 0) AS production_cost,
-                COALESCE(s.sales_revenue, 0)
-                    - COALESCE(pu.purchase_spend, 0)
-                    - COALESCE(pr.production_cost, 0) AS margin
-            FROM periods p
-            LEFT JOIN sales_buckets s ON s.period = p.period
-            LEFT JOIN purchase_buckets pu ON pu.period = p.period
-            LEFT JOIN production_buckets pr ON pr.period = p.period
-            ORDER BY p.period
-            """
-        )
-    ).mappings().all()
-    points = [
-        {
-            "period": _period_label(r["period"]),
-            "value": float(r["margin"]),
-            "sales_revenue": float(r["sales_revenue"]),
-            "purchase_spend": float(r["purchase_spend"]),
-            "production_cost": float(r["production_cost"]),
-            "margin": float(r["margin"]),
-            "margin_pct": (
-                round(float(r["margin"]) / float(r["sales_revenue"]) * 100.0, 2)
-                if float(r["sales_revenue"])
-                else None
-            ),
-            "count": 1,
-        }
-        for r in rows
+def margin_pnl_trend(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    g = granularity if granularity in {"day", "week", "month"} else "month"
+    groups = defaultdict(lambda: {"sales_revenue": 0.0, "purchase_spend": 0.0, "production_cost": 0.0, "count": 0})
+    sources = [
+        (_sales(db), "operation_date", "sales_revenue", lambda r: r.get("total_price")),
+        (_purchases(db), "created_at", "purchase_spend", lambda r: float(r.get("quantity") or 0) * float(r.get("unit_price") or 0)),
+        (_docs(db, "production", "intermediary_products") + _docs(db, "production", "final_products"), "production_date", "production_cost", lambda r: r.get("total_cost")),
     ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "granularity": g,
-        "points": points,
-    }
+    for rows, date_key, field, value in sources:
+        for row in rows:
+            period = _period(row.get(date_key), g)
+            if period:
+                groups[period][field] += float(value(row) or 0)
+                groups[period]["count"] += 1
+    points = []
+    for period, item in sorted(groups.items()):
+        margin = item["sales_revenue"] - item["purchase_spend"] - item["production_cost"]
+        points.append({"period": period, **item, "value": margin, "margin": margin, "margin_pct": round(margin / item["sales_revenue"] * 100, 2) if item["sales_revenue"] else None})
+    return {**_meta(db, bool(points)), "granularity": g, "points": points}
 
 
-def reorder_alerts(db: Session, alert_level: str | None = None) -> dict:
-    if not analytics_data_available(db):
-        return {"has_data": False, "message": NO_DATA_HINT, "alerts": [], "critical_count": 0, "warning_count": 0}
-    valid_levels = {"critical", "warning", "ok", "no_consumption_data"}
-    where = "WHERE alert_level = :level" if alert_level in valid_levels else ""
-    params: dict = {"level": alert_level} if where else {}
-    rows = db.execute(
-        text(
-            f"SELECT * FROM mart.reorder_alerts {where} ORDER BY days_until_stockout NULLS LAST"
-        ),
-        params,
-    ).mappings().all()
-    items = [dict(r) for r in rows]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(items) > 0,
-        "alerts": items,
-        "critical_count": sum(1 for r in items if r["alert_level"] == "critical"),
-        "warning_count": sum(1 for r in items if r["alert_level"] == "warning"),
-    }
+def reorder_alerts(db: MongoAnalyticsSession, alert_level: str | None = None) -> dict:
+    rows = _docs(db, "analytics", "reorder_alerts")
+    if not rows:
+        rows = [{
+            "raw_material_id": row.get("raw_material_id"),
+            "quantity_on_hand": row.get("quantity"),
+            "alert_level": "no_consumption_data",
+            "days_until_stockout": None,
+        } for row in _docs(db, "inventory", "inventory")]
+    valid = {"critical", "warning", "ok", "no_consumption_data"}
+    if alert_level in valid:
+        rows = [row for row in rows if row.get("alert_level") == alert_level]
+    return {**_meta(db, bool(rows)), "alerts": rows, "critical_count": sum(r.get("alert_level") == "critical" for r in rows), "warning_count": sum(r.get("alert_level") == "warning" for r in rows)}
 
 
-def cost_drift_report(db: Session, threshold_pct: float = 10.0) -> dict:
-    if not analytics_data_available(db):
-        return {"has_data": False, "message": NO_DATA_HINT, "threshold_pct": threshold_pct, "drifted": []}
-    rows = db.execute(
-        text(
-            """
-            WITH monthly_prices AS (
-                SELECT
-                    raw_material_id,
-                    raw_material_name,
-                    date_trunc('month', created_at)::date AS month,
-                    AVG(unit_price)      AS avg_price,
-                    COUNT(*)::int        AS order_count
-                FROM mart.purchasing_enriched
-                WHERE unit_price IS NOT NULL AND created_at IS NOT NULL
-                GROUP BY raw_material_id, raw_material_name, 3
-            ),
-            with_prev AS (
-                SELECT *,
-                    LAG(avg_price) OVER (PARTITION BY raw_material_id ORDER BY month) AS prev_avg_price,
-                    LAG(month)     OVER (PARTITION BY raw_material_id ORDER BY month) AS prev_month
-                FROM monthly_prices
-            ),
-            latest AS (
-                SELECT DISTINCT ON (raw_material_id) *
-                FROM with_prev
-                WHERE prev_avg_price IS NOT NULL
-                ORDER BY raw_material_id, month DESC
-            )
-            SELECT
-                raw_material_id,
-                raw_material_name,
-                month                                                   AS current_month,
-                prev_month,
-                ROUND(avg_price::numeric, 4)                           AS current_avg_price,
-                ROUND(prev_avg_price::numeric, 4)                      AS prev_avg_price,
-                ROUND(((avg_price - prev_avg_price)
-                    / NULLIF(prev_avg_price, 0) * 100)::numeric, 2)   AS pct_change,
-                order_count
-            FROM latest
-            WHERE ((avg_price - prev_avg_price) / NULLIF(prev_avg_price, 0) * 100) > :threshold
-            ORDER BY pct_change DESC
-            """
-        ),
-        {"threshold": threshold_pct},
-    ).mappings().all()
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(rows) > 0,
-        "threshold_pct": threshold_pct,
-        "drifted": [dict(r) for r in rows],
-    }
+def cost_drift_report(db: MongoAnalyticsSession, threshold_pct: float = 10.0) -> dict:
+    grouped = defaultdict(list)
+    for row in _purchases(db):
+        period = _period(row.get("created_at"), "month")
+        if period and row.get("unit_price") is not None:
+            grouped[(str(row.get("raw_material_id")), period)].append(float(row["unit_price"]))
+    by_material = defaultdict(list)
+    for (material_id, period), prices in grouped.items():
+        by_material[material_id].append((period, sum(prices) / len(prices), len(prices)))
+    names = {str(row.get("raw_material_id")): row.get("raw_material_name") for row in _docs(db, "purchase", "raw_materials")}
+    drifted = []
+    for material_id, values in by_material.items():
+        values.sort()
+        if len(values) < 2:
+            continue
+        previous, current = values[-2], values[-1]
+        if previous[1] and (current[1] - previous[1]) / previous[1] * 100 > threshold_pct:
+            drifted.append({"raw_material_id": material_id, "raw_material_name": names.get(material_id), "current_month": current[0], "prev_month": previous[0], "current_avg_price": current[1], "prev_avg_price": previous[1], "pct_change": round((current[1] - previous[1]) / previous[1] * 100, 2), "order_count": current[2]})
+    drifted.sort(key=lambda row: row["pct_change"], reverse=True)
+    return {**_meta(db, bool(drifted)), "threshold_pct": threshold_pct, "drifted": drifted}
 
 
-def dashboard_business_trend(db: Session, granularity: str = "month") -> dict:
-    g = _granularity(granularity)
-    if not analytics_data_available(db):
-        return {
-            "pipeline_run_id": None,
-            "has_data": False,
-            "message": NO_DATA_HINT,
-            "granularity": g,
-            "points": [],
-        }
-    rows = db.execute(
-        text(
-            f"""
-            WITH sales_buckets AS (
-                SELECT
-                    date_trunc('{g}', operation_date)::date AS period,
-                    COALESCE(SUM(total_price), 0) AS sales_revenue,
-                    COUNT(*)::int AS sale_count
-                FROM mart.sales_enriched
-                GROUP BY 1
-            ),
-            purchase_buckets AS (
-                SELECT
-                    date_trunc('{g}', created_at)::date AS period,
-                    COALESCE(SUM(line_total), 0) AS purchase_spend,
-                    COUNT(*)::int AS purchase_count
-                FROM mart.purchasing_enriched
-                GROUP BY 1
-            ),
-            periods AS (
-                SELECT period FROM sales_buckets
-                UNION
-                SELECT period FROM purchase_buckets
-            )
-            SELECT
-                p.period,
-                COALESCE(s.sales_revenue, 0) AS sales_revenue,
-                COALESCE(pb.purchase_spend, 0) AS purchase_spend,
-                COALESCE(s.sale_count, 0) AS sale_count,
-                COALESCE(pb.purchase_count, 0) AS purchase_count
-            FROM periods p
-            LEFT JOIN sales_buckets s ON s.period = p.period
-            LEFT JOIN purchase_buckets pb ON pb.period = p.period
-            ORDER BY p.period
-            """
-        )
-    ).mappings().all()
-    points = [
-        {
-            "period": _period_label(r["period"]),
-            "sales_revenue": float(r["sales_revenue"]),
-            "purchase_spend": float(r["purchase_spend"]),
-            "sale_count": int(r["sale_count"]),
-            "purchase_count": int(r["purchase_count"]),
-        }
-        for r in rows
+def dashboard_business_trend(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    g = granularity if granularity in {"day", "week", "month"} else "month"
+    sales = defaultdict(lambda: {"sales_revenue": 0.0, "sale_count": 0, "purchase_spend": 0.0, "purchase_count": 0})
+    for row in _sales(db):
+        period = _period(row.get("operation_date"), g)
+        if period:
+            sales[period]["sales_revenue"] += float(row.get("total_price") or 0)
+            sales[period]["sale_count"] += 1
+    for row in _purchases(db):
+        period = _period(row.get("created_at"), g)
+        if period:
+            sales[period]["purchase_spend"] += float(row.get("quantity") or 0) * float(row.get("unit_price") or 0)
+            sales[period]["purchase_count"] += 1
+    points = [{"period": period, **values} for period, values in sorted(sales.items())]
+    return {**_meta(db, bool(points)), "granularity": g, "points": points}
+
+
+def _growth(points):
+    result = []
+    previous = None
+    for point in points:
+        value = float(point["value"])
+        result.append({**point, "growth_pct": round((value - previous) / previous * 100, 2) if previous else None})
+        previous = value
+    return result
+
+
+def sales_growth(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    report = sales_revenue_trend(db, granularity)
+    report["points"] = _growth(report["points"])
+    return report
+
+
+def purchase_growth(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    report = purchase_spend_trend(db, granularity)
+    report["points"] = _growth(report["points"])
+    return report
+
+
+def sales_aov_trend(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    groups = defaultdict(list)
+    for row in _sales(db):
+        period = _period(row.get("operation_date"), granularity)
+        if period:
+            groups[period].append(row)
+    points = [{"period": period, "value": sum(float(r.get("total_price") or 0) for r in rows) / len(rows), "count": len(rows)} for period, rows in sorted(groups.items())]
+    return {**_meta(db, bool(points)), "granularity": granularity, "points": points}
+
+
+def sales_product_concentration(db: MongoAnalyticsSession) -> dict:
+    return _category(db, _sales(db), lambda row: row.get("product_id"), lambda row: row.get("total_price"))
+
+
+def purchase_provider_concentration(db: MongoAnalyticsSession) -> dict:
+    return _category(db, _purchases(db), lambda row: row.get("provider_id"), lambda row: float(row.get("quantity") or 0) * float(row.get("unit_price") or 0))
+
+
+def inventory_coverage(db: MongoAnalyticsSession) -> dict:
+    now = datetime.now(timezone.utc)
+    eligible = [
+        row
+        for row in _docs(db, "inventory", "inventory")
+        if row.get("status") in {"released", "in_use", "quarantine"}
     ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "granularity": g,
-        "points": points,
+    lot_to_material = {
+        str(row.get("inventory_id", row.get("id"))): str(row.get("raw_material_id"))
+        for row in eligible
     }
+    on_hand = defaultdict(float)
+    for row in eligible:
+        material_id = str(row.get("raw_material_id"))
+        on_hand[material_id] += float(row.get("quantity") or 0)
 
+    consumed = defaultdict(float)
+    cutoff = now - timedelta(days=30)
+    for row in _docs(db, "inventory", "inventory_history"):
+        occurred_at = _dt(row.get("occurred_at"))
+        if occurred_at and cutoff <= occurred_at <= now:
+            material_id = lot_to_material.get(str(row.get("inventory_id")))
+            if material_id:
+                consumed[material_id] += float(row.get("exit_quantity") or 0)
 
-def _growth_from_series(points: list[dict], value_key: str = "value") -> dict:
-    """Compute MoM and YoY % from ordered time-series points."""
-    if len(points) < 2:
-        return {
-            "latest_value": points[-1][value_key] if points else None,
-            "previous_value": None,
-            "mom_pct": None,
-            "yoy_pct": None,
-            "latest_period": points[-1]["period"] if points else None,
-        }
-    latest = points[-1]
-    prev = points[-2]
-    latest_v = float(latest[value_key])
-    prev_v = float(prev[value_key])
-    mom = ((latest_v - prev_v) / abs(prev_v) * 100.0) if prev_v else None
-    yoy = None
-    if len(points) >= 13:
-        yoy_base = float(points[-13][value_key])
-        yoy = ((latest_v - yoy_base) / abs(yoy_base) * 100.0) if yoy_base else None
-    return {
-        "latest_value": latest_v,
-        "previous_value": prev_v,
-        "mom_pct": round(mom, 2) if mom is not None else None,
-        "yoy_pct": round(yoy, 2) if yoy is not None else None,
-        "latest_period": latest["period"],
-        "previous_period": prev["period"],
-    }
-
-
-def sales_growth(db: Session, granularity: str = "month") -> dict:
-    """Revenue MoM / YoY growth from sales_enriched."""
-    trend = sales_revenue_trend(db, granularity)
-    growth = _growth_from_series(trend.get("points") or [])
-    return {
-        "pipeline_run_id": trend.get("pipeline_run_id"),
-        "has_data": trend.get("has_data", False),
-        "message": trend.get("message"),
-        "granularity": trend.get("granularity"),
-        **growth,
-    }
-
-
-def purchase_growth(db: Session, granularity: str = "month") -> dict:
-    trend = purchase_spend_trend(db, granularity)
-    growth = _growth_from_series(trend.get("points") or [])
-    return {
-        "pipeline_run_id": trend.get("pipeline_run_id"),
-        "has_data": trend.get("has_data", False),
-        "message": trend.get("message"),
-        "granularity": trend.get("granularity"),
-        **growth,
-    }
-
-
-def sales_aov_trend(db: Session, granularity: str = "month") -> dict:
-    """Average order value by period."""
-    g = _granularity(granularity)
-    if not analytics_data_available(db):
-        return _empty_time_series(g)
-    rows = db.execute(
-        text(
-            f"""
-            SELECT
-                date_trunc('{g}', operation_date)::date AS period,
-                CASE WHEN COUNT(*) = 0 THEN 0
-                     ELSE COALESCE(SUM(total_price), 0) / COUNT(*)
-                END AS value,
-                COUNT(*)::int AS count
-            FROM mart.sales_enriched
-            GROUP BY 1
-            ORDER BY 1
-            """
-        )
-    ).mappings().all()
-    points = [
-        {
-            "period": _period_label(r["period"]),
-            "value": float(r["value"]),
-            "count": int(r["count"]),
-        }
-        for r in rows
+    coverage = [
+        quantity / (consumed[material_id] / 30)
+        for material_id, quantity in on_hand.items()
+        if quantity > 0 and consumed[material_id] > 0
     ]
+    total_on_hand = sum(on_hand.values())
+    daily_consumption = sum(consumed.values()) / 30
+    avg_cover = total_on_hand / daily_consumption if daily_consumption else None
     return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": len(points) > 0,
-        "message": None,
-        "granularity": g,
-        "points": points,
-    }
-
-
-def _concentration(db: Session, sql: str, params: dict | None = None) -> dict:
-    if not analytics_data_available(db):
-        return {
-            "pipeline_run_id": None,
-            "has_data": False,
-            "message": NO_DATA_HINT,
-            "hhi": None,
-            "top1_share": None,
-            "top3_share": None,
-            "entity_count": 0,
-            "total": 0.0,
-            "top": [],
-        }
-    rows = db.execute(text(sql), params or {}).mappings().all()
-    values = [float(r["value"]) for r in rows]
-    total = sum(values)
-    if total <= 0 or not values:
-        return {
-            "pipeline_run_id": latest_pipeline_run_id(db),
-            "has_data": False,
-            "message": NO_DATA_HINT,
-            "hhi": None,
-            "top1_share": None,
-            "top3_share": None,
-            "entity_count": 0,
-            "total": 0.0,
-            "top": [],
-        }
-    shares = [v / total for v in values]
-    hhi = sum(s * s for s in shares) * 10000.0  # 0–10000 scale
-    top = [
-        {
-            "label": r["label"],
-            "value": float(r["value"]),
-            "share_pct": round(float(r["value"]) / total * 100.0, 2),
-        }
-        for r in rows[:10]
-    ]
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": True,
-        "message": None,
-        "hhi": round(hhi, 1),
-        "top1_share": round(shares[0] * 100.0, 2) if shares else None,
-        "top3_share": round(sum(shares[:3]) * 100.0, 2),
-        "entity_count": len(values),
-        "total": total,
-        "top": top,
-    }
-
-
-def sales_product_concentration(db: Session) -> dict:
-    """HHI / top-N share of revenue by product (Herfindahl)."""
-    return _concentration(
-        db,
-        """
-        SELECT
-            COALESCE(NULLIF(TRIM(product_name), ''), product_id, 'Unknown') AS label,
-            COALESCE(SUM(total_price), 0) AS value
-        FROM mart.sales_enriched
-        GROUP BY 1
-        ORDER BY value DESC
-        """,
-    )
-
-
-def purchase_provider_concentration(db: Session) -> dict:
-    return _concentration(
-        db,
-        """
-        SELECT
-            COALESCE(
-                NULLIF(TRIM(CONCAT(provider_first_name, ' ', provider_last_name)), ''),
-                provider_company,
-                provider_id,
-                'Unknown'
-            ) AS label,
-            COALESCE(SUM(line_total), 0) AS value
-        FROM mart.purchasing_enriched
-        GROUP BY 1
-        ORDER BY value DESC
-        """,
-    )
-
-
-def inventory_coverage(db: Session) -> dict:
-    """Days of cover / turns proxy from mart.reorder_alerts."""
-    if not analytics_data_available(db):
-        return {
-            "pipeline_run_id": None,
-            "has_data": False,
-            "message": NO_DATA_HINT,
-            "median_days_cover": None,
-            "avg_days_cover": None,
-            "implied_annual_turns": None,
-            "materials_tracked": 0,
-        }
-    row = db.execute(
-        text(
-            """
-            SELECT
-                COUNT(*)::int AS materials_tracked,
-                PERCENTILE_CONT(0.5) WITHIN GROUP (
-                    ORDER BY days_until_stockout
-                ) FILTER (WHERE days_until_stockout IS NOT NULL) AS median_days,
-                AVG(days_until_stockout) FILTER (
-                    WHERE days_until_stockout IS NOT NULL
-                ) AS avg_days,
-                SUM(total_on_hand) AS total_on_hand,
-                SUM(daily_consumption_rate) AS total_daily_rate
-            FROM mart.reorder_alerts
-            """
-        )
-    ).mappings().first()
-    median_days = float(row["median_days"]) if row and row["median_days"] is not None else None
-    avg_days = float(row["avg_days"]) if row and row["avg_days"] is not None else None
-    total_on_hand = float(row["total_on_hand"] or 0) if row else 0.0
-    total_rate = float(row["total_daily_rate"] or 0) if row else 0.0
-    turns = None
-    if total_on_hand > 0 and total_rate > 0:
-        turns = round((total_rate * 365.0) / total_on_hand, 2)
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": bool(row and row["materials_tracked"]),
-        "message": None,
-        "median_days_cover": round(median_days, 1) if median_days is not None else None,
-        "avg_days_cover": round(avg_days, 1) if avg_days is not None else None,
-        "implied_annual_turns": turns,
-        "materials_tracked": int(row["materials_tracked"]) if row else 0,
+        **_meta(db, bool(eligible)),
+        "median_days_cover": median(coverage) if coverage else None,
+        "avg_days_cover": avg_cover,
+        "implied_annual_turns": (daily_consumption * 365 / total_on_hand) if total_on_hand else None,
+        "materials_tracked": len(on_hand),
         "total_on_hand": total_on_hand,
     }
 
 
-def inventory_fill_rate(db: Session) -> dict:
-    """Accepted / claimed qty from inventory notifications (receiving fill-rate proxy)."""
-    if not analytics_data_available(db):
-        return {
-            "pipeline_run_id": None,
-            "has_data": False,
-            "message": NO_DATA_HINT,
-            "fill_rate": None,
-            "claimed_qty": 0.0,
-            "accepted_qty": 0.0,
-            "notification_count": 0,
-        }
-    row = db.execute(
-        text(
-            """
-            SELECT
-                COUNT(*)::int AS notification_count,
-                COALESCE(SUM(quantity_claimed), 0) AS claimed_qty,
-                COALESCE(SUM(quantity_accepted), 0) AS accepted_qty
-            FROM mart.inventory_notifications_enriched
-            WHERE LOWER(COALESCE(notification_status, '')) IN ('approved', 'rejected')
-               OR quantity_accepted IS NOT NULL
-            """
-        )
-    ).mappings().first()
-    claimed = float(row["claimed_qty"]) if row else 0.0
-    accepted = float(row["accepted_qty"]) if row else 0.0
-    fill = (accepted / claimed) if claimed > 0 else None
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": bool(row and row["notification_count"]),
-        "message": None,
-        "fill_rate": round(fill, 4) if fill is not None else None,
-        "fill_rate_pct": round(fill * 100.0, 2) if fill is not None else None,
-        "claimed_qty": claimed,
-        "accepted_qty": accepted,
-        "notification_count": int(row["notification_count"]) if row else 0,
-    }
+def inventory_fill_rate(db: MongoAnalyticsSession) -> dict:
+    rows = _docs(db, "inventory", "inventory_notifications")
+    completed = [row for row in rows if row.get("status") in {"approved", "rejected"} or row.get("quantity_accepted") is not None]
+    claimed = sum(float(row.get("quantity_claimed") or 0) for row in completed)
+    accepted = sum(float(row.get("quantity_accepted") or 0) for row in completed)
+    rate = accepted / claimed if claimed else None
+    return {**_meta(db, bool(completed)), "fill_rate": round(rate, 4) if rate is not None else None, "fill_rate_pct": round(rate * 100, 2) if rate is not None else None, "claimed_qty": claimed, "accepted_qty": accepted, "notification_count": len(completed)}
 
 
-def inventory_expiry_risk(db: Session) -> dict:
-    """On-hand quantity / lots expiring within 7 and 30 days."""
-    if not analytics_data_available(db):
-        return {
-            "pipeline_run_id": None,
-            "has_data": False,
-            "message": NO_DATA_HINT,
-            "qty_7d": 0.0,
-            "qty_30d": 0.0,
-            "lots_7d": 0,
-            "lots_30d": 0,
-        }
-    row = db.execute(
-        text(
-            """
-            SELECT
-                COALESCE(SUM(quantity) FILTER (
-                    WHERE expiration_date IS NOT NULL
-                      AND expiration_date <= NOW() + INTERVAL '7 days'
-                      AND expiration_date >= NOW()
-                ), 0) AS qty_7d,
-                COALESCE(SUM(quantity) FILTER (
-                    WHERE expiration_date IS NOT NULL
-                      AND expiration_date <= NOW() + INTERVAL '30 days'
-                      AND expiration_date >= NOW()
-                ), 0) AS qty_30d,
-                COUNT(*) FILTER (
-                    WHERE expiration_date IS NOT NULL
-                      AND expiration_date <= NOW() + INTERVAL '7 days'
-                      AND expiration_date >= NOW()
-                )::int AS lots_7d,
-                COUNT(*) FILTER (
-                    WHERE expiration_date IS NOT NULL
-                      AND expiration_date <= NOW() + INTERVAL '30 days'
-                      AND expiration_date >= NOW()
-                )::int AS lots_30d
-            FROM mart.inventory_enriched
-            WHERE status IN ('released', 'in_use', 'quarantine')
-            """
-        )
-    ).mappings().first()
-    return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": True,
-        "message": None,
-        "qty_7d": float(row["qty_7d"]) if row else 0.0,
-        "qty_30d": float(row["qty_30d"]) if row else 0.0,
-        "lots_7d": int(row["lots_7d"]) if row else 0,
-        "lots_30d": int(row["lots_30d"]) if row else 0,
-    }
+def inventory_expiry_risk(db: MongoAnalyticsSession) -> dict:
+    now = datetime.now(timezone.utc)
+    eligible = [row for row in _docs(db, "inventory", "inventory") if row.get("status") in {"released", "in_use", "quarantine"}]
+    within = {days: [row for row in eligible if (expiry := _dt(row.get("expiration_date"))) and now <= expiry <= now + timedelta(days=days)] for days in (7, 30)}
+    return {**_meta(db, bool(eligible)), "qty_7d": sum(float(r.get("quantity") or 0) for r in within[7]), "qty_30d": sum(float(r.get("quantity") or 0) for r in within[30]), "lots_7d": len(within[7]), "lots_30d": len(within[30])}
 
 
-def production_efficiency(db: Session, granularity: str = "month") -> dict:
-    """Waste ratio + material yield proxy (output / inventory consumed)."""
-    g = _granularity(granularity)
-    empty = {
-        "pipeline_run_id": None,
-        "has_data": False,
-        "message": NO_DATA_HINT,
-        "granularity": g,
-        "kpis": {
-            "waste_cost": 0.0,
-            "production_cost": 0.0,
-            "waste_cost_ratio": None,
-            "output_qty": 0.0,
-            "input_qty": 0.0,
-            "yield_pct": None,
-        },
-        "points": [],
-    }
-    if not analytics_data_available(db):
-        return empty
-
-    totals = db.execute(
-        text(
-            """
-            SELECT
-                (SELECT COALESCE(SUM(price), 0) FROM mart.production_waste) AS waste_cost,
-                (
-                    SELECT COALESCE(SUM(total_cost), 0) FROM (
-                        SELECT total_cost FROM mart.production_intermediary_enriched
-                        UNION ALL
-                        SELECT total_cost FROM mart.production_final_enriched
-                    ) c
-                ) AS production_cost,
-                (
-                    SELECT COALESCE(SUM(qty), 0) FROM (
-                        SELECT intermediary_product_quantity AS qty
-                        FROM mart.production_intermediary_enriched
-                        UNION ALL
-                        SELECT final_product_quantity AS qty
-                        FROM mart.production_final_enriched
-                    ) o
-                ) AS output_qty,
-                (
-                    SELECT COALESCE(SUM(qty), 0) FROM (
-                        SELECT inventory_quantity AS qty
-                        FROM mart.production_intermediary_enriched
-                        UNION ALL
-                        SELECT inventory_quantity AS qty
-                        FROM mart.production_final_enriched
-                    ) i
-                ) AS input_qty
-            """
-        )
-    ).mappings().first()
-
-    waste_cost = float(totals["waste_cost"] or 0)
-    prod_cost = float(totals["production_cost"] or 0)
-    output_qty = float(totals["output_qty"] or 0)
-    input_qty = float(totals["input_qty"] or 0)
-    waste_ratio = (waste_cost / prod_cost) if prod_cost > 0 else None
-    yield_pct = (output_qty / input_qty * 100.0) if input_qty > 0 else None
-
-    points_rows = db.execute(
-        text(
-            f"""
-            WITH output AS (
-                SELECT period, SUM(out_qty) AS output_qty, SUM(in_qty) AS input_qty, SUM(cost) AS production_cost
-                FROM (
-                    SELECT
-                        date_trunc('{g}', production_date)::date AS period,
-                        intermediary_product_quantity AS out_qty,
-                        inventory_quantity AS in_qty,
-                        total_cost AS cost
-                    FROM mart.production_intermediary_enriched
-                    WHERE production_date IS NOT NULL
-                    UNION ALL
-                    SELECT
-                        date_trunc('{g}', production_date)::date AS period,
-                        final_product_quantity AS out_qty,
-                        inventory_quantity AS in_qty,
-                        total_cost AS cost
-                    FROM mart.production_final_enriched
-                    WHERE production_date IS NOT NULL
-                ) x
-                GROUP BY period
-            )
-            SELECT
-                period,
-                output_qty,
-                input_qty,
-                production_cost,
-                CASE WHEN input_qty > 0 THEN output_qty / input_qty * 100.0 ELSE NULL END AS yield_pct
-            FROM output
-            ORDER BY period
-            """
-        )
-    ).mappings().all()
-
-    points = [
-        {
-            "period": _period_label(r["period"]),
-            "output_qty": float(r["output_qty"]),
-            "input_qty": float(r["input_qty"]),
-            "production_cost": float(r["production_cost"]),
-            "yield_pct": round(float(r["yield_pct"]), 2) if r["yield_pct"] is not None else None,
-            "value": round(float(r["yield_pct"]), 2) if r["yield_pct"] is not None else 0.0,
-            "count": 1,
-        }
-        for r in points_rows
+def production_efficiency(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    g = granularity if granularity in {"day", "week", "month"} else "month"
+    intermediary = _docs(db, "production", "intermediary_products")
+    final = _docs(db, "production", "final_products")
+    output = [
+        (row, row.get("intermediary_product_quantity"))
+        for row in intermediary
+    ] + [
+        (row, row.get("final_product_quantity"))
+        for row in final
     ]
+    waste_cost = sum(float(row.get("price") or 0) for row in _docs(db, "production", "waste"))
+    production_cost = sum(
+        float(row.get("total_cost") or 0)
+        for row in intermediary + final
+    )
+    output_qty = sum(float(quantity or 0) for _, quantity in output)
+    input_qty = sum(float(row.get("inventory_quantity") or 0) for row in intermediary + final)
 
+    periods = defaultdict(lambda: {"output_qty": 0.0, "input_qty": 0.0, "production_cost": 0.0})
+    for row, quantity in output:
+        period = _period(row.get("production_date"), g)
+        if period is None:
+            continue
+        periods[period]["output_qty"] += float(quantity or 0)
+        periods[period]["input_qty"] += float(row.get("inventory_quantity") or 0)
+        periods[period]["production_cost"] += float(row.get("total_cost") or 0)
+    points = []
+    for period, values in sorted(periods.items()):
+        yield_pct = values["output_qty"] / values["input_qty"] * 100 if values["input_qty"] else None
+        points.append({
+            "period": period,
+            **values,
+            "yield_pct": round(yield_pct, 2) if yield_pct is not None else None,
+            "value": round(yield_pct, 2) if yield_pct is not None else 0.0,
+            "count": 1,
+        })
+
+    has_data = bool(production_cost or output_qty or waste_cost)
+    waste_ratio = waste_cost / production_cost if production_cost else None
+    yield_pct = output_qty / input_qty * 100 if input_qty else None
     return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "has_data": prod_cost > 0 or output_qty > 0 or waste_cost > 0,
-        "message": None,
+        **_meta(db, has_data),
         "granularity": g,
         "kpis": {
             "waste_cost": waste_cost,
-            "production_cost": prod_cost,
+            "production_cost": production_cost,
             "waste_cost_ratio": round(waste_ratio, 4) if waste_ratio is not None else None,
-            "waste_cost_ratio_pct": round(waste_ratio * 100.0, 2) if waste_ratio is not None else None,
+            "waste_cost_ratio_pct": round(waste_ratio * 100, 2) if waste_ratio is not None else None,
             "output_qty": output_qty,
             "input_qty": input_qty,
             "yield_pct": round(yield_pct, 2) if yield_pct is not None else None,
@@ -1184,40 +451,6 @@ def production_efficiency(db: Session, granularity: str = "month") -> dict:
     }
 
 
-def business_correlation(db: Session, granularity: str = "month") -> dict:
-    """Pearson correlation of sales_revenue vs purchase_spend over aligned periods."""
-    trend = dashboard_business_trend(db, granularity)
-    points = trend.get("points") or []
-    xs = [float(p["sales_revenue"]) for p in points]
-    ys = [float(p["purchase_spend"]) for p in points]
-    n = len(xs)
-    if n < 3:
-        return {
-            "pipeline_run_id": trend.get("pipeline_run_id"),
-            "has_data": False,
-            "message": "Need at least 3 periods for correlation.",
-            "granularity": trend.get("granularity"),
-            "pearson_r": None,
-            "periods": n,
-        }
-    mean_x = sum(xs) / n
-    mean_y = sum(ys) / n
-    num = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
-    den_x = sum((x - mean_x) ** 2 for x in xs) ** 0.5
-    den_y = sum((y - mean_y) ** 2 for y in ys) ** 0.5
-    r = (num / (den_x * den_y)) if den_x and den_y else None
-    return {
-        "pipeline_run_id": trend.get("pipeline_run_id"),
-        "has_data": r is not None,
-        "message": None,
-        "granularity": trend.get("granularity"),
-        "pearson_r": round(r, 4) if r is not None else None,
-        "periods": n,
-        "interpretation": (
-            "strong positive" if r is not None and r >= 0.7
-            else "moderate positive" if r is not None and r >= 0.4
-            else "weak / none" if r is not None and r > -0.4
-            else "inverse" if r is not None
-            else None
-        ),
-    }
+def business_correlation(db: MongoAnalyticsSession, granularity: str = "month") -> dict:
+    report = dashboard_business_trend(db, granularity)
+    return {**report, "correlation": None, "message": report.get("message") or "Correlation is unavailable until multiple time buckets exist."}

@@ -2,7 +2,6 @@ from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -35,52 +34,34 @@ def get_sales_info(
     _auth: AuthContext = Depends(require_sales_department),
 ):
     """Return aggregated sales metrics and per-product breakdown (recorded sales only)."""
-    recorded = orm.SaleOperation.status == SaleStatus.recorded
-    totals = db.query(
-        func.coalesce(func.sum(orm.SaleOperation.total_price), 0),
-        func.coalesce(func.sum(orm.SaleOperation.quantity), 0),
-        func.count(orm.SaleOperation.operation_id),
-    ).filter(recorded).one()
+    sales = db.query(orm.SaleOperation).filter(
+        orm.SaleOperation.status == SaleStatus.recorded
+    ).all()
+    total_sales_amount = sum((sale.total_price or 0 for sale in sales), 0)
+    total_quantity_sold = sum((sale.quantity or 0 for sale in sales), 0)
+    sale_count = len(sales)
 
-    total_sales_amount = float(totals[0])
-    total_quantity_sold = float(totals[1])
-    sale_count = int(totals[2])
-
-    per_product = (
-        db.query(
-            orm.Product.product_id,
-            orm.Product.product_name,
-            orm.Product.sku,
-            func.coalesce(func.sum(orm.SaleOperation.quantity), 0),
-            func.coalesce(func.sum(orm.SaleOperation.total_price), 0),
-            func.count(orm.SaleOperation.operation_id),
-        )
-        .outerjoin(
-            orm.SaleOperation,
-            (orm.SaleOperation.product_id == orm.Product.product_id) & recorded,
-        )
-        .group_by(
-            orm.Product.product_id,
-            orm.Product.product_name,
-            orm.Product.sku,
-        )
-        .all()
-    )
+    products = db.query(orm.Product).all()
+    sales_by_product: dict[UUID, list[orm.SaleOperation]] = {}
+    for sale in sales:
+        sales_by_product.setdefault(sale.product_id, []).append(sale)
 
     products_breakdown: list[schemas.ProductSalesBreakdown] = []
-    for row in per_product:
-        product_id, name, sku, qty, amount, count = row
-        latest = get_latest_product_price(db, product_id)
+    for product in products:
+        product_sales = sales_by_product.get(product.product_id, [])
+        qty = sum((sale.quantity or 0 for sale in product_sales), 0)
+        amount = sum((sale.total_price or 0 for sale in product_sales), 0)
+        latest = get_latest_product_price(db, product.product_id)
         products_breakdown.append(
             schemas.ProductSalesBreakdown(
-                product_id=product_id,
-                product_name=name,
-                sku=sku,
+                product_id=product.product_id,
+                product_name=product.product_name,
+                sku=product.sku,
                 unit_price=latest.price if latest else None,
                 currency=latest.currency if latest else None,
                 quantity_sold=float(qty),
                 total_sales_amount=float(amount),
-                sale_count=int(count),
+                sale_count=len(product_sales),
             )
         )
 

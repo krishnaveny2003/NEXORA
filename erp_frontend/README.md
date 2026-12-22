@@ -1,6 +1,6 @@
 # ERP Frontend
 
-React SPA for Ethos ERP (purchasing, stock, production, sales, auth, analytics dashboards).
+React SPA for NEXORA (purchasing, stock, production, sales, auth, analytics and security dashboards).
 
 Vite + React · shadcn/ui · Docker host port **3080**
 

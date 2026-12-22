@@ -110,13 +110,14 @@ export function getModuleAccess(user) {
 /** Which analytics dashboards the user may view (admin sees all). */
 export function getAnalyticsDashboardAccess(user) {
   const admin = isAdmin(user);
+  const departmentManager = user?.role === "manager";
 
   return {
     overview: admin,
-    sales: admin || isSales(user),
-    purchase: admin || isPurchasing(user),
-    inventory: admin || isInventory(user),
-    production: admin || isProduction(user),
+    sales: admin || (departmentManager && isSales(user)),
+    purchase: admin || (departmentManager && isPurchasing(user)),
+    inventory: admin || (departmentManager && isInventory(user)),
+    production: admin || (departmentManager && isProduction(user)),
     showAll: admin,
   };
 }

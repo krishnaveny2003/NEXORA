@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.app.api import (
@@ -12,10 +12,15 @@ from api.app.api import (
     sales,
 )
 from api.app.config import get_settings
+from api.app.security import (
+    require_admin,
+    require_department_manager,
+    require_report_access,
+)
 
 app = FastAPI(
     title="ERP Analytics API",
-    description="KPI and analytics endpoints backed by the analytics warehouse",
+    description="Live KPI and analytics endpoints backed by ERP MongoDB Atlas databases",
     version="0.1.0",
 )
 
@@ -27,14 +32,34 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(admin.router, prefix="/api/v1")
-app.include_router(dashboard.router, prefix="/api/v1")
-app.include_router(sales.router, prefix="/api/v1")
-app.include_router(purchase.router, prefix="/api/v1")
-app.include_router(inventory.router, prefix="/api/v1")
-app.include_router(production.router, prefix="/api/v1")
-app.include_router(auth.router, prefix="/api/v1")
-app.include_router(reports.router, prefix="/api/v1")
+app.include_router(admin.router, prefix="/api/v1", dependencies=[Depends(require_admin)])
+app.include_router(dashboard.router, prefix="/api/v1", dependencies=[Depends(require_admin)])
+app.include_router(
+    sales.router,
+    prefix="/api/v1",
+    dependencies=[Depends(require_department_manager("sales"))],
+)
+app.include_router(
+    purchase.router,
+    prefix="/api/v1",
+    dependencies=[Depends(require_department_manager("purchasing"))],
+)
+app.include_router(
+    inventory.router,
+    prefix="/api/v1",
+    dependencies=[Depends(require_department_manager("inventory"))],
+)
+app.include_router(
+    production.router,
+    prefix="/api/v1",
+    dependencies=[Depends(require_department_manager("production"))],
+)
+app.include_router(auth.router, prefix="/api/v1", dependencies=[Depends(require_admin)])
+app.include_router(
+    reports.router,
+    prefix="/api/v1",
+    dependencies=[Depends(require_report_access)],
+)
 
 
 @app.get("/health")

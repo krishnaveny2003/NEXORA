@@ -12,6 +12,11 @@ export default {
       colors: {
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
+        navy: "hsl(var(--navy))",
+        teal: "hsl(var(--teal))",
+        green: "hsl(var(--green))",
+        lime: "hsl(var(--lime))",
+        "soft-white": "hsl(var(--soft-white))",
         card: {
           DEFAULT: "hsl(var(--card))",
           foreground: "hsl(var(--card-foreground))",

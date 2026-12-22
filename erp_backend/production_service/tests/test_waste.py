@@ -26,6 +26,8 @@ def _make_final(db):
 
 
 def _make_waste(db, inter_id=None, final_id=None):
+    if inter_id is None and final_id is None:
+        inter_id = _make_intermediary(db).intermediary_product_id
     row = orm.Waste(
         intermediary_product_id=inter_id,
         final_product_id=final_id,

@@ -1,6 +1,8 @@
 {
   "nav": {
     "dashboard": "Tableau de bord",
+    "workspace": "Espace de travail",
+    "account": "Compte",
     "purchasing": "Achats",
     "stock": "Stock",
     "production": "Production",
@@ -115,6 +117,9 @@
   "dashboard": {
     "hello": "Bonjour",
     "helloName": "Bonjour, {{name}}",
+    "searchPlaceholder": "Rechercher partout...",
+    "searchUnavailable": "La recherche est disponible dans les listes Ventes, Achats, Stocks et Production.",
+    "inventoryNotificationsUnavailable": "Les notifications de stock sont réservées aux comptes autorisés pour le stock.",
     "howBusiness": "aperçu de l'activité",
     "atAGlance": "En un coup d'œil",
     "goToWork": "Aller au travail",

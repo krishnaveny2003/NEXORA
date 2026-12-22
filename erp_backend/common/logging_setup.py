@@ -62,7 +62,7 @@ def setup_logging(level: str = "INFO", *, json_logs: bool = True, service: str =
     root.addHandler(handler)
 
     logging.getLogger("uvicorn.access").setLevel(logging.INFO)
-    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+    logging.getLogger("pymongo").setLevel(logging.WARNING)
     logging.getLogger(service)
 
     _CONFIGURED = True

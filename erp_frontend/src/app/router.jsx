@@ -5,6 +5,7 @@ import { useAuth } from "@/modules/auth/hooks/useAuth";
 import { isAdmin } from "@/modules/auth/permissions";
 import { LoginPage } from "@/modules/auth/pages/LoginPage";
 import { RegisterPage } from "@/modules/auth/pages/RegisterPage";
+import { LandingPage } from "@/modules/landing/pages/LandingPage";
 import { ProfilePage } from "@/modules/auth/pages/ProfilePage";
 import { UsersPage } from "@/modules/auth/pages/UsersPage";
 import { DashboardLayout } from "@/shared/layouts/DashboardLayout";
@@ -21,7 +22,7 @@ import { SalesRecordPage } from "@/modules/sales/pages/SalesRecordPage";
 /** Redirect non-admin users away from admin-only routes. */
 function RequireAdmin({ children }) {
   const { user } = useAuth();
-  if (!isAdmin(user)) return <Navigate to="/" replace />;
+  if (!isAdmin(user)) return <Navigate to="/dashboard" replace />;
   return children;
 }
 
@@ -30,17 +31,17 @@ export function AppRouter() {
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route
-          path="/"
           element={
             <RequireAuth>
               <DashboardLayout />
             </RequireAuth>
           }
         >
-          <Route index element={<DashboardPage />} />
+          <Route path="dashboard" element={<DashboardPage />} />
           <Route
             path="purchase"
             element={

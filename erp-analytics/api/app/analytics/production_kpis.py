@@ -1,37 +1,17 @@
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-
-from api.app.db.queries import analytics_data_available, latest_pipeline_run_id
+from api.app.db.queries import latest_pipeline_run_id
+from api.app.db.session import MongoAnalyticsSession
 
 
-def production_summary(db: Session) -> dict:
-    if not analytics_data_available(db):
-        return {
-            "pipeline_run_id": None,
-            "intermediary_count": 0,
-            "final_count": 0,
-            "waste_cost": 0.0,
-            "total_production_cost": 0.0,
-        }
-    row = db.execute(
-        text(
-            """
-            SELECT
-                (SELECT COUNT(*) FROM mart.production_intermediary_enriched) AS intermediary_count,
-                (SELECT COUNT(*) FROM mart.production_final_enriched) AS final_count,
-                COALESCE((SELECT SUM(price) FROM mart.production_waste), 0) AS waste_cost,
-                COALESCE(
-                    (SELECT SUM(total_cost) FROM mart.production_intermediary_enriched), 0
-                ) + COALESCE(
-                    (SELECT SUM(total_cost) FROM mart.production_final_enriched), 0
-                ) AS total_production_cost
-            """
-        )
-    ).mappings().one()
+def production_summary(db: MongoAnalyticsSession) -> dict:
+    intermediary = db.documents("production", "intermediary_products")
+    final = db.documents("production", "final_products")
+    waste = db.documents("production", "waste")
     return {
-        "pipeline_run_id": latest_pipeline_run_id(db),
-        "intermediary_count": int(row["intermediary_count"]),
-        "final_count": int(row["final_count"]),
-        "waste_cost": float(row["waste_cost"]),
-        "total_production_cost": float(row["total_production_cost"]),
+        "pipeline_run_id": latest_pipeline_run_id(db) if intermediary or final or waste else None,
+        "intermediary_count": len(intermediary),
+        "final_count": len(final),
+        "waste_cost": sum(float(row.get("price") or 0) for row in waste),
+        "total_production_cost": sum(
+            float(row.get("total_cost") or 0) for row in intermediary + final
+        ),
     }

@@ -181,10 +181,10 @@ def test_delete_product(client, db_session, sales_headers):
     p = _make_product(db_session)
     r = client.delete(f"/api/v1/products/{p.product_id}", headers=sales_headers)
     assert r.status_code == 204
-    assert db_session.query(orm.Product).count() == 0
+    assert db_session.query(orm.Product).filter(orm.Product.is_active.is_(True)).count() == 0
 
 
-def test_delete_product_with_sales_rejected(client, db_session, sales_headers):
+def test_soft_delete_product_with_sales_preserves_history(client, db_session, sales_headers):
     p = _make_product(db_session, price=10.0)
     sale = orm.SaleOperation(
         product_id=p.product_id, quantity=1.0, price=10.0,
@@ -193,7 +193,9 @@ def test_delete_product_with_sales_rejected(client, db_session, sales_headers):
     db_session.add(sale)
     db_session.commit()
     r = client.delete(f"/api/v1/products/{p.product_id}", headers=sales_headers)
-    assert r.status_code == 409
+    assert r.status_code == 204
+    assert db_session.query(orm.Product).filter(orm.Product.is_active.is_(True)).count() == 0
+    assert db_session.query(orm.SaleOperation).count() == 1
 
 
 def test_delete_product_not_found(client, sales_headers):
