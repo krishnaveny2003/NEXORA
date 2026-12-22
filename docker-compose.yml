@@ -13,7 +13,7 @@ services:
     environment:
       APP_ENV: ${AUTH_APP_ENV:-dev}
       APP_NAME: ${AUTH_APP_NAME:-Auth Service}
-      MONGODB_URI: mongodb+srv://krishnavenysenathirajah_db_user:Krishna2003@cluster0.mmdf4ml.mongodb.net/?retryWrites=true&w=majority&appName=AgentShield
+      MONGODB_URI: ${MONGODB_URI}
       MONGODB_DATABASE: auth_service
       HOST: 0.0.0.0
       PORT: 8005
@@ -37,7 +37,7 @@ services:
     environment:
       APP_ENV: ${INVENTORY_APP_ENV:-dev}
       APP_NAME: ${INVENTORY_APP_NAME:-Inventory Service}
-      MONGODB_URI: mongodb+srv://krishnavenysenathirajah_db_user:Krishna2003@cluster0.mmdf4ml.mongodb.net/?retryWrites=true&w=majority&appName=AgentShield
+      MONGODB_URI: ${MONGODB_URI}
       MONGODB_DATABASE: inventory_service
       HOST: 0.0.0.0
       PORT: 8002
@@ -66,7 +66,7 @@ services:
     environment:
       APP_ENV: ${PURCHASE_APP_ENV:-dev}
       APP_NAME: ${PURCHASE_APP_NAME:-Purchase Service}
-      MONGODB_URI: mongodb+srv://krishnavenysenathirajah_db_user:Krishna2003@cluster0.mmdf4ml.mongodb.net/?retryWrites=true&w=majority&appName=AgentShield
+      MONGODB_URI: ${MONGODB_URI}
       MONGODB_DATABASE: purchase_service
       HOST: 0.0.0.0
       PORT: 8001
@@ -93,7 +93,7 @@ services:
     environment:
       APP_ENV: ${PRODUCTION_APP_ENV:-dev}
       APP_NAME: ${PRODUCTION_APP_NAME:-Production Service}
-      MONGODB_URI: mongodb+srv://krishnavenysenathirajah_db_user:Krishna2003@cluster0.mmdf4ml.mongodb.net/?retryWrites=true&w=majority&appName=AgentShield
+      MONGODB_URI: ${MONGODB_URI}
       MONGODB_DATABASE: production_service
       HOST: 0.0.0.0
       PORT: 8003
@@ -122,7 +122,7 @@ services:
     environment:
       APP_ENV: ${SALES_APP_ENV:-dev}
       APP_NAME: ${SALES_APP_NAME:-Sales Service}
-      MONGODB_URI: mongodb+srv://krishnavenysenathirajah_db_user:Krishna2003@cluster0.mmdf4ml.mongodb.net/?retryWrites=true&w=majority&appName=AgentShield
+      MONGODB_URI: ${MONGODB_URI}
       MONGODB_DATABASE: sales_service
       HOST: 0.0.0.0
       PORT: 8004
@@ -161,7 +161,7 @@ services:
       dockerfile: Dockerfile.api
     container_name: analytics_api
     environment:
-      MONGODB_URI: mongodb+srv://krishnavenysenathirajah_db_user:Krishna2003@cluster0.mmdf4ml.mongodb.net/?retryWrites=true&w=majority&appName=AgentShield
+      MONGODB_URI: ${MONGODB_URI}
       AUTH_MONGODB_DATABASE: auth_service
       PURCHASE_MONGODB_DATABASE: purchase_service
       INVENTORY_MONGODB_DATABASE: inventory_service
